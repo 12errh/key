@@ -1,0 +1,20 @@
+[package]
+name = "key"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A tiny, beautiful typing trainer for the terminal"
+license = "MIT"
+readme = "README.md"
+keywords = ["tui", "typing", "terminal", "monkeytype", "cli"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
