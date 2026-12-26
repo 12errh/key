@@ -1,7 +1,7 @@
 # key
 
 <p align="center">
-  <img src="assets/icon.svg" alt="key icon" width="140" />
+  <img src="assets/key.png" alt="key terminal typing trainer" width="900" />
 </p>
 
 <p align="center">
