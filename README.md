@@ -14,16 +14,17 @@ No browser. No Electron. No runtime.
 ## Highlights
 
 - **Lightweight native binary** — Rust + Ratatui + Crossterm.
+- **Tiny footprint** — ~0.6 MB release binary (x86_64 Linux, stripped) and ~3 MB peak RAM in a 100x30 terminal (measured on the dev machine).
 - **Typing modes** — `time` (15/30/60/120), `words` (10/25/50/100), `quote` (short/medium/long).
 - **Live feedback** — WPM, accuracy, timer/progress, and clear typed/typo styling.
 - **Results** — WPM, raw WPM, accuracy, consistency, char breakdown, personal best, graph.
 - **8 themes** — truecolor themes, Catppuccin Mocha by default.
 - **No runtime assets** — built-in word list and quotes.
-- **Optional persistence** — config/history stored in XDG paths (or disabled with `--no-save`).
+- **Optional persistence** — config/history saved locally (or disabled with `--no-save`).
 
 ## Install
 
-### One-line install (Linux/macOS)
+### Linux / macOS
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/12errh/key/main/install.sh | sh
@@ -35,13 +36,34 @@ Then run:
 key
 ```
 
+### Windows (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/12errh/key/main/install.ps1 | iex
+```
+
+Then run:
+
+```powershell
+key
+```
+
 ### From source
 
 ```bash
 git clone https://github.com/12errh/key.git
 cd key
 cargo build --release
+```
+
+Run it:
+
+```bash
+# Linux / macOS
 ./target/release/key
+
+# Windows
+.\target\release\key.exe
 ```
 
 The release profile is tuned for size (`opt-level = "z"`, LTO, `codegen-units = 1`, `panic = "abort"`, `strip = true`).
@@ -118,8 +140,10 @@ Command-line flags apply to the current session. Config/history are only written
 
 ## Files
 
-- Config: `$XDG_CONFIG_HOME/key/config` (fallback `~/.config/key/config`)
-- History: `$XDG_DATA_HOME/key/history.tsv` (fallback `~/.local/share/key/history.tsv`)
+- Linux/macOS config: `$XDG_CONFIG_HOME/key/config` (fallback `~/.config/key/config`)
+- Linux/macOS history: `$XDG_DATA_HOME/key/history.tsv` (fallback `~/.local/share/key/history.tsv`)
+- Windows config: `%APPDATA%\key\config`
+- Windows history: `%LOCALAPPDATA%\key\history.tsv`
 
 ## How stats work
 

@@ -202,11 +202,13 @@ pub struct Paths {
 impl Paths {
     pub fn from_env() -> Self {
         let config_home = env_path("XDG_CONFIG_HOME")
+            .or_else(|| env_path("APPDATA"))
             .or_else(|| home_dir().map(|home| home.join(".config")))
             .unwrap_or_else(|| PathBuf::from(".config"));
         let data_home = env_path("XDG_DATA_HOME")
-            .or_else(|| home_dir().map(|home| home.join(".local/share")))
-            .unwrap_or_else(|| PathBuf::from(".local/share"));
+            .or_else(|| env_path("LOCALAPPDATA"))
+            .or_else(|| home_dir().map(|home| home.join(".local").join("share")))
+            .unwrap_or_else(|| PathBuf::from(".local").join("share"));
         Self {
             config: config_home.join("key").join("config"),
             history: data_home.join("key").join("history.tsv"),
@@ -228,7 +230,7 @@ fn env_path(name: &str) -> Option<PathBuf> {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    env_path("HOME")
+    env_path("HOME").or_else(|| env_path("USERPROFILE"))
 }
 
 #[cfg(test)]
