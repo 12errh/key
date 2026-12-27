@@ -336,7 +336,7 @@ impl App {
             match code {
                 KeyCode::Backspace | KeyCode::Char('w') | KeyCode::Char('W') => {
                     if let Some(test) = &mut self.test {
-                        test.clear_word();
+                        test.clear_word(now);
                         self.dirty = true;
                     }
                 }
@@ -349,7 +349,7 @@ impl App {
             KeyCode::Tab => self.start_test(),
             KeyCode::Backspace => {
                 if let Some(test) = &mut self.test {
-                    test.backspace();
+                    test.backspace(now);
                     self.dirty = true;
                 }
             }

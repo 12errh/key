@@ -165,17 +165,22 @@ impl TypingTest {
         self.started() && !self.finished()
     }
 
+    fn is_time_up(&self, now: Instant) -> bool {
+        match (self.time_limit, self.started_at) {
+            (Some(limit), Some(start)) => now.saturating_duration_since(start) >= limit,
+            _ => false,
+        }
+    }
+
     /// Advance the clock. Finishes a timed test when time runs out. Returns
     /// `true` if this call finished the test.
     pub fn update(&mut self, now: Instant) -> bool {
         if self.finished {
             return false;
         }
-        if let (Some(limit), Some(start)) = (self.time_limit, self.started_at) {
-            if now.saturating_duration_since(start) >= limit {
-                self.finish(now);
-                return true;
-            }
+        if self.is_time_up(now) {
+            self.finish(now);
+            return true;
         }
         false
     }
@@ -183,6 +188,10 @@ impl TypingTest {
     /// Handle a printable ASCII character. Non-ASCII input is ignored.
     pub fn type_char(&mut self, ch: char, now: Instant) {
         if self.finished || !ch.is_ascii_graphic() || self.current >= self.words.len() {
+            return;
+        }
+        if self.is_time_up(now) {
+            self.finish(now);
             return;
         }
         let start = *self.started_at.get_or_insert(now);
@@ -227,6 +236,10 @@ impl TypingTest {
         if self.finished || self.current >= self.words.len() {
             return;
         }
+        if self.is_time_up(now) {
+            self.finish(now);
+            return;
+        }
         if self.typed[self.current].is_empty() {
             return;
         }
@@ -251,8 +264,12 @@ impl TypingTest {
 
     /// Delete the last typed character, stepping back to the previous word if
     /// the current word is empty. Keystroke statistics are never undone.
-    pub fn backspace(&mut self) {
+    pub fn backspace(&mut self, now: Instant) {
         if self.finished || self.current >= self.typed.len() {
+            return;
+        }
+        if self.is_time_up(now) {
+            self.finish(now);
             return;
         }
         if !self.typed[self.current].is_empty() {
@@ -263,8 +280,12 @@ impl TypingTest {
     }
 
     /// Clear the current word's input in one go.
-    pub fn clear_word(&mut self) {
+    pub fn clear_word(&mut self, now: Instant) {
         if self.finished || self.current >= self.typed.len() {
+            return;
+        }
+        if self.is_time_up(now) {
+            self.finish(now);
             return;
         }
         self.typed[self.current].clear();
@@ -343,12 +364,12 @@ impl TypingTest {
         }
         let last = match self.settings.mode {
             Mode::Time => {
-                // Untyped words further down the stream are not part of the test.
-                let i = self.current.min(self.words.len() - 1);
-                if self.typed[i].is_empty() {
+                // Only words the user actually committed (space) count as missed.
+                // The current in-progress word is not penalized when time runs out.
+                if self.current == 0 {
                     return 0;
                 }
-                i
+                self.current - 1
             }
             Mode::Words | Mode::Quote => self.words.len() - 1,
         };
@@ -471,7 +492,7 @@ mod tests {
         let mut test = test_with(&["ab", "cd"], Mode::Words, 30);
         test.type_char('a', t0); // correct
         test.type_char('x', t0); // incorrect
-        test.backspace();
+        test.backspace(t0);
         test.type_char('b', t0 + Duration::from_secs(5)); // correct
         test.press_space(t0 + Duration::from_secs(5)); // correct: word matches
         test.type_char('c', t0 + Duration::from_secs(8)); // correct
@@ -530,8 +551,8 @@ mod tests {
         let t0 = Instant::now();
         let mut test = test_with(&["ab", "cd"], Mode::Words, 30);
         test.press_space(t0);
-        test.backspace();
-        test.clear_word();
+        test.backspace(t0);
+        test.clear_word(t0);
         assert!(!test.started());
         assert_eq!(test.current, 0);
         assert_eq!(test.correct_keys, 0);
@@ -547,10 +568,10 @@ mod tests {
         test.type_char('b', t0);
         test.press_space(t0);
         assert_eq!(test.current, 1);
-        test.backspace();
+        test.backspace(t0);
         assert_eq!(test.current, 0);
         assert_eq!(test.typed[0], "ab");
-        test.clear_word();
+        test.clear_word(t0);
         assert_eq!(test.typed[0], "");
     }
 
@@ -591,7 +612,8 @@ mod tests {
         assert!((r.duration_secs - 30.0).abs() < 1e-9);
         assert_eq!(r.correct_keys, 3);
         assert!((r.wpm - 1.2).abs() < 1e-9);
-        assert_eq!(r.chars_missed, 2);
+        // Current word was never committed; timed mode does not penalize its tail.
+        assert_eq!(r.chars_missed, 0);
         // Input after finishing is ignored.
         test.type_char('z', t0 + Duration::from_secs(33));
         assert_eq!(test.result().unwrap().correct_keys, 3);
@@ -609,8 +631,9 @@ mod tests {
         assert_eq!(r.descriptor, "time 15");
         assert_eq!(r.correct_keys, 2);
         assert_eq!(r.incorrect_keys, 1);
-        // "bcde" missed in word 0, "ghij" missed in the active word 1.
-        assert_eq!(r.chars_missed, 8);
+        // "bcde" missed in committed word 0. Word 1 was in-progress at timeout,
+        // so its untyped tail is not penalized.
+        assert_eq!(r.chars_missed, 4);
         assert_eq!(r.chars_incorrect, 0);
     }
 
@@ -671,7 +694,7 @@ mod tests {
         let mut test = test_with(&["ab", "cd"], Mode::Words, 30);
         for _ in 0..4 {
             test.type_char('a', t0); // wrong burst in the first instant
-            test.backspace();
+            test.backspace(t0);
         }
         test.type_char('a', t0);
         test.type_char('b', t0 + Duration::from_secs(2));
@@ -734,6 +757,36 @@ mod tests {
         // 1 correct key in 6s = 2 wpm.
         assert!((test.live_wpm(later) - 2.0).abs() < 1e-9);
         assert!((test.live_accuracy() - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn typing_after_time_limit_is_ignored() {
+        let t0 = Instant::now();
+        let mut test = test_with(&["hello", "world"], Mode::Time, 5);
+        test.type_char('h', t0);
+        assert!(!test.finished());
+        test.type_char('e', t0 + Duration::from_secs(6));
+        let result = test.result().unwrap();
+        assert_eq!(result.correct_keys, 1);
+        assert_eq!(result.incorrect_keys, 0);
+    }
+
+    #[test]
+    fn timed_missed_chars_count_previous_word_after_space() {
+        let t0 = Instant::now();
+        let mut test = test_with(&["hello", "world", "again"], Mode::Time, 15);
+        // Type "hel" + space: commits wrong word, moves to "world" (empty), then timer ends.
+        for (i, ch) in "hel".chars().enumerate() {
+            test.type_char(ch, t0 + Duration::from_secs(i as u64));
+        }
+        test.press_space(t0 + Duration::from_secs(3));
+        assert_eq!(test.current, 1);
+        assert!(test.typed[1].is_empty());
+        assert!(test.update(t0 + Duration::from_secs(15)));
+        let result = test.result().unwrap();
+        // "hello" missed "lo" (2 chars). "world"/"again" were never attempted in timed mode.
+        assert_eq!(result.chars_missed, 2);
+        assert_eq!(result.chars_correct, 3);
     }
 
     #[test]

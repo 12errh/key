@@ -226,15 +226,15 @@ fn draw_legend(p: &mut Painter, result: &TestResult, y: u16) {
     let theme = p.theme;
     let right = p.right();
     let total_errors: u32 = result.graph.iter().map(|point| point.errors).sum();
-    let peak = result
+    let peak_wpm = result
         .graph
         .iter()
-        .map(|point| point.wpm.max(point.raw))
+        .map(|point| point.wpm)
         .fold(0.0_f64, f64::max);
     let summary = format!(
         "{} · peak {:.0} wpm",
         format_seconds(result.duration_secs),
-        peak
+        peak_wpm
     );
     let summary_w = span_width(&summary);
 
@@ -576,7 +576,7 @@ mod tests {
                 "wpm",
                 "raw",
                 "errors 3",
-                "peak 104 wpm",
+                "peak 90 wpm",
                 "tab / enter",
                 "next test",
                 "30s",
@@ -776,7 +776,7 @@ mod tests {
             "consistency 100%",
             "time 120s",
             "run 1234",
-            "peak 318 wpm",
+            "peak 298 wpm",
             "errors 60",
         ] {
             assert!(text.contains(needle), "missing {needle:?}\n{text}");
