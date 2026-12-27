@@ -8,6 +8,13 @@
   A tiny, beautiful typing trainer for the terminal.
 </p>
 
+## Preview
+
+<p align="center">
+  <img src="assets/home.png" alt="key home screen" width="49%" />
+  <img src="assets/typing.png" alt="key typing screen" width="49%" />
+</p>
+
 `key` is a Monkeytype-inspired typing test that runs as a lightweight native TUI.
 No browser. No Electron. No runtime.
 
