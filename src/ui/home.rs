@@ -234,11 +234,18 @@ pub(crate) fn draw_help(p: &mut Painter) {
 
     let ix = card_x + 2;
     let iw = card_w - 4;
+    let right = ix + iw;
+    // The right-hand column needs 22 cells for its longest row
+    // ("t p n s quick settings"); pull it in on narrow cards so it stays
+    // inside the frame instead of painting over the border.
+    let col2 = ix + iw.saturating_sub(22).min(32);
     let title_style = Style::new().fg(theme.text).add_modifier(Modifier::BOLD);
     let section_style = Style::new().fg(theme.accent).add_modifier(Modifier::BOLD);
     let key_style = Style::new().fg(theme.text);
     let desc_style = Style::new().fg(theme.sub);
     let note_style = Style::new().fg(theme.muted);
+    let plain = PairStyles::new(key_style, desc_style, desc_style);
+    let note_sep = PairStyles::new(key_style, desc_style, note_style);
 
     let row = |r: u16| card_y + 1 + r;
 
@@ -252,37 +259,23 @@ pub(crate) fn draw_help(p: &mut Painter) {
 
     // Section: home.
     let _ = p.put(ix, row(2), iw, "home", section_style);
+    draw_pair(p, ix + 2, row(3), right, &[("enter", "start test")], plain);
     draw_pair(
         p,
-        ix + 2,
+        col2,
         row(3),
-        &[("enter", "start test")],
-        key_style,
-        desc_style,
-    );
-    draw_pair(
-        p,
-        ix + 32,
-        row(3),
+        right,
         &[("tab / ←→", "switch mode")],
-        key_style,
-        desc_style,
+        plain,
     );
+    draw_pair(p, ix + 2, row(4), right, &[("↑↓", "change option")], plain);
     draw_pair(
         p,
-        ix + 2,
+        col2,
         row(4),
-        &[("↑↓", "change option")],
-        key_style,
-        desc_style,
-    );
-    draw_pair(
-        p,
-        ix + 32,
-        row(4),
+        right,
         &[("t p n s", "quick settings")],
-        key_style,
-        desc_style,
+        plain,
     );
 
     // Section: typing.
@@ -291,34 +284,20 @@ pub(crate) fn draw_help(p: &mut Painter) {
         p,
         ix + 2,
         row(7),
+        right,
         &[("type", "just start typing")],
-        key_style,
-        desc_style,
+        plain,
     );
-    draw_pair(
-        p,
-        ix + 32,
-        row(7),
-        &[("tab", "new test")],
-        key_style,
-        desc_style,
-    );
+    draw_pair(p, col2, row(7), right, &[("tab", "new test")], plain);
     draw_pair(
         p,
         ix + 2,
         row(8),
+        right,
         &[("backspace", "fix a typo")],
-        key_style,
-        desc_style,
+        plain,
     );
-    draw_pair(
-        p,
-        ix + 32,
-        row(8),
-        &[("esc", "back home")],
-        key_style,
-        desc_style,
-    );
+    draw_pair(p, col2, row(8), right, &[("esc", "back home")], plain);
 
     // Section: global shortcuts.
     let _ = p.put(ix, row(10), iw, "anywhere", section_style);
@@ -329,30 +308,14 @@ pub(crate) fn draw_help(p: &mut Painter) {
         ("^n", "numbers"),
         ("^l", "stats"),
     ] {
-        x = draw_pair_x(
-            p,
-            x,
-            row(11),
-            &[(key, desc)],
-            key_style,
-            desc_style,
-            note_style,
-        ) + 2;
+        x = draw_pair_x(p, x, row(11), right, &[(key, desc)], note_sep) + 2;
     }
-    let end = draw_pair_x(
-        p,
-        ix + 2,
-        row(12),
-        &[("^c / esc", "quit")],
-        key_style,
-        desc_style,
-        note_style,
-    );
+    let end = draw_pair_x(p, ix + 2, row(12), right, &[("^c", "quit")], note_sep);
     let _ = p.put(
         end + 2,
         row(12),
         (ix + iw).saturating_sub(end + 2),
-        "shortcuts work on every screen",
+        "global shortcuts work on every screen",
         note_style,
     );
 
@@ -373,41 +336,53 @@ pub(crate) fn draw_help(p: &mut Painter) {
     );
 }
 
+#[derive(Clone, Copy)]
+struct PairStyles {
+    key: Style,
+    sep: Style,
+    desc: Style,
+}
+
+impl PairStyles {
+    fn new(key: Style, desc: Style, sep: Style) -> Self {
+        Self { key, sep, desc }
+    }
+}
+
 /// Draw key/description pairs starting at `x`. Returns the column after the
-/// last pair. Pairs are separated by two spaces. Used for compact shortcut
-/// rows inside the help card.
+/// last pair. Pairs are separated by two spaces and clipped before `right`.
+/// Used for compact shortcut rows inside the help card.
 fn draw_pair(
     p: &mut Painter,
     x: u16,
     y: u16,
+    right: u16,
     pairs: &[(&str, &str)],
-    key_style: Style,
-    desc_style: Style,
+    styles: PairStyles,
 ) {
-    let _ = draw_pair_x(p, x, y, pairs, key_style, desc_style, desc_style);
+    let _ = draw_pair_x(p, x, y, right, pairs, styles);
 }
 
 fn draw_pair_x(
     p: &mut Painter,
     mut x: u16,
     y: u16,
+    right: u16,
     pairs: &[(&str, &str)],
-    key_style: Style,
-    desc_style: Style,
-    sep_style: Style,
+    styles: PairStyles,
 ) -> u16 {
-    let right = p.right();
+    let right = right.min(p.right());
     for (i, (key, desc)) in pairs.iter().enumerate() {
         if i > 0 {
             let max = right.saturating_sub(x);
-            x = p.put(x, y, max, "  ", sep_style);
+            x = p.put(x, y, max, "  ", styles.sep);
         }
         let max = right.saturating_sub(x);
-        x = p.put(x, y, max, key, key_style);
+        x = p.put(x, y, max, key, styles.key);
         let max = right.saturating_sub(x);
-        x = p.put(x, y, max, " ", sep_style);
+        x = p.put(x, y, max, " ", styles.sep);
         let max = right.saturating_sub(x);
-        x = p.put(x, y, max, desc, desc_style);
+        x = p.put(x, y, max, desc, styles.desc);
     }
     x
 }
@@ -515,6 +490,8 @@ mod tests {
             assert!(text.contains("help"), "{w}x{h}\n{text}");
             assert!(text.contains("esc or ?  close"), "{w}x{h}\n{text}");
             assert!(text.contains("switch mode"), "{w}x{h}\n{text}");
+            assert!(text.contains("quick settings"), "{w}x{h}\n{text}");
+            assert!(text.contains("t p n s quick settings"), "{w}x{h}\n{text}");
             assert!(text.contains("backspace"), "{w}x{h}\n{text}");
             assert!(text.contains("every screen"), "{w}x{h}\n{text}");
             assert!(
@@ -540,6 +517,17 @@ mod tests {
         assert_eq!(buf[(2, 18)].symbol(), "╰");
         // Card uses the panel background, borders included.
         assert_eq!(buf[(10, 1)].bg, theme.panel);
+        // Card content stays inside the padding columns, leaving the frame
+        // intact on every row (including the "quick settings" row).
+        for y in 2..18 {
+            let right = buf[(57, y)].symbol();
+            assert_eq!(right, "│", "right border damaged on row {y}");
+            let padding = buf[(56, y)].symbol();
+            assert!(
+                padding == " " || padding.is_empty(),
+                "content spilled into right padding on row {y}: {padding:?}"
+            );
+        }
         // Rows above/below the card keep the plain theme background.
         assert_eq!(buf[(10, 0)].bg, theme.bg);
         assert_eq!(buf[(10, 19)].bg, theme.bg);

@@ -82,11 +82,13 @@ fn draw_meta(p: &mut Painter, app: &App, test: &TypingTest, y: u16) {
         Style::new().fg(theme.text).add_modifier(Modifier::BOLD),
     );
 
+    // Punctuation and numbers only decorate generated tests; quote text is
+    // fixed, so do not advertise those modifiers while typing a quote.
     for (enabled, label) in [
         (settings.punctuation, "punctuation"),
         (settings.numbers, "numbers"),
     ] {
-        if !enabled {
+        if !enabled || settings.mode == Mode::Quote {
             continue;
         }
         let max = right.saturating_sub(x).saturating_sub(reserve);
@@ -603,7 +605,7 @@ mod tests {
             let _ = word;
         }
         assert_eq!(app.test.as_ref().unwrap().current, 18);
-        let buf = render(&mut app, 60, 20);
+        let buf = render(&app, 60, 20);
         // Current line 2, total 4 lines, so the window is lines 1, 2, 3.
         // Words 9..18 fill the first visible row: 9 words of 5 chars + spaces.
         let rows_with_words: Vec<u16> = (0..20)

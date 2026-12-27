@@ -308,12 +308,14 @@ mod tests {
     fn save_and_load_round_trip() {
         let dir = temp_dir("roundtrip");
         let path = dir.join("nested").join("config");
-        let mut config = Config::default();
-        config.theme = "tokyo".into();
-        config.mode = Mode::Quote;
-        config.quote_length = QuoteLength::Long;
-        config.punctuation = true;
-        config.live_stats = false;
+        let config = Config {
+            theme: "tokyo".into(),
+            mode: Mode::Quote,
+            quote_length: QuoteLength::Long,
+            punctuation: true,
+            live_stats: false,
+            ..Config::default()
+        };
         config.save(&path).unwrap();
         let loaded = Config::load(&path);
         assert_eq!(loaded, config);

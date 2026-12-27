@@ -116,7 +116,7 @@ impl App {
 
     pub fn tick(&mut self, now: Instant) {
         let finished = if let Some(test) = &mut self.test {
-            test.update(now)
+            test.update(now) || test.finished()
         } else {
             false
         };
@@ -250,32 +250,30 @@ impl App {
         let code = key.code;
 
         // Global shortcuts.
-        if ctrl {
-            if let KeyCode::Char(ch) = code {
-                match ch.to_ascii_lowercase() {
-                    'c' => {
-                        self.should_quit = true;
-                        self.dirty = true;
-                        return;
-                    }
-                    't' => {
-                        self.cycle_theme();
-                        return;
-                    }
-                    'p' => {
-                        self.toggle_punctuation();
-                        return;
-                    }
-                    'n' => {
-                        self.toggle_numbers();
-                        return;
-                    }
-                    'l' => {
-                        self.toggle_live_stats();
-                        return;
-                    }
-                    _ => {}
+        if ctrl && let KeyCode::Char(ch) = code {
+            match ch.to_ascii_lowercase() {
+                'c' => {
+                    self.should_quit = true;
+                    self.dirty = true;
+                    return;
                 }
+                't' => {
+                    self.cycle_theme();
+                    return;
+                }
+                'p' => {
+                    self.toggle_punctuation();
+                    return;
+                }
+                'n' => {
+                    self.toggle_numbers();
+                    return;
+                }
+                'l' => {
+                    self.toggle_live_stats();
+                    return;
+                }
+                _ => {}
             }
         }
         // Alt/Meta combinations are reserved by the terminal and never type.
@@ -339,6 +337,7 @@ impl App {
                         test.clear_word(now);
                         self.dirty = true;
                     }
+                    self.finish_if_done(now);
                 }
                 _ => {}
             }
@@ -352,6 +351,7 @@ impl App {
                     test.backspace(now);
                     self.dirty = true;
                 }
+                self.finish_if_done(now);
             }
             KeyCode::Char(' ') => {
                 if let Some(test) = &mut self.test {
@@ -693,6 +693,45 @@ mod tests {
         assert_eq!(r.result.descriptor, "time 15");
         assert_eq!(r.result.duration_secs, 15.0);
         assert_eq!(app.history.count("time 15"), 1);
+    }
+
+    #[test]
+    fn time_up_finishes_when_backspace_or_clear_word_is_pressed() {
+        for clear in [false, true] {
+            let mut app = app();
+            app.config.mode = Mode::Time;
+            app.config.time_secs = 15;
+            let now = Instant::now();
+            advance(&mut app, key(KeyCode::Enter), now);
+            let first = app.test.as_ref().unwrap().words[0].chars().next().unwrap();
+            advance(&mut app, key(KeyCode::Char(first)), now);
+            let expired = now + std::time::Duration::from_secs(15);
+            if clear {
+                advance(&mut app, ctrl('w'), expired);
+            } else {
+                advance(&mut app, key(KeyCode::Backspace), expired);
+            }
+            assert_eq!(app.screen, Screen::Results, "clear={clear}");
+            assert!(app.test.is_none());
+            assert!(app.results.is_some());
+        }
+    }
+
+    #[test]
+    fn tick_finishes_a_test_already_marked_finished() {
+        let mut app = app();
+        app.config.mode = Mode::Time;
+        app.config.time_secs = 15;
+        let now = Instant::now();
+        advance(&mut app, key(KeyCode::Enter), now);
+        let first = app.test.as_ref().unwrap().words[0].chars().next().unwrap();
+        advance(&mut app, key(KeyCode::Char(first)), now);
+        let expired = now + std::time::Duration::from_secs(15);
+        assert!(app.test.as_mut().unwrap().update(expired));
+        app.tick(expired);
+        assert_eq!(app.screen, Screen::Results);
+        assert!(app.test.is_none());
+        assert!(app.results.is_some());
     }
 
     #[test]

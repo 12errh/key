@@ -541,12 +541,14 @@ mod tests {
 
     #[test]
     fn apply_overrides_only_the_given_fields() {
-        let mut config = Config::default();
-        config.theme = "tokyo".into();
-        config.mode = Mode::Words;
-        config.word_count = 50;
-        config.punctuation = true;
-        config.live_stats = false;
+        let mut config = Config {
+            theme: "tokyo".into(),
+            mode: Mode::Words,
+            word_count: 50,
+            punctuation: true,
+            live_stats: false,
+            ..Config::default()
+        };
 
         let cli = parse(&args(&[
             "--theme",
@@ -572,13 +574,15 @@ mod tests {
 
     #[test]
     fn apply_with_no_flags_keeps_config_untouched() {
-        let mut config = Config::default();
-        config.theme = "everforest".into();
-        config.mode = Mode::Quote;
-        config.quote_length = QuoteLength::Long;
-        config.punctuation = true;
-        config.numbers = true;
-        config.live_stats = false;
+        let mut config = Config {
+            theme: "everforest".into(),
+            mode: Mode::Quote,
+            quote_length: QuoteLength::Long,
+            punctuation: true,
+            numbers: true,
+            live_stats: false,
+            ..Config::default()
+        };
         let before = config.clone();
         parse(&[]).unwrap().apply(&mut config);
         assert_eq!(config, before);
@@ -594,8 +598,10 @@ mod tests {
             std::env::temp_dir().join(format!("key-cli-test-{}-{}", std::process::id(), nanos));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config");
-        let mut stored = Config::default();
-        stored.theme = "nord".into();
+        let stored = Config {
+            theme: "nord".into(),
+            ..Config::default()
+        };
         stored.save(&path).unwrap();
         let original_text = fs::read_to_string(&path).unwrap();
 

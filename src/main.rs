@@ -63,7 +63,11 @@ fn real_main() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     if cli.themes {
-        print!("{}", cli::themes_text(io::stdout().is_terminal()));
+        // `--themes` colour is decorative, so honour NO_COLOR; the TUI keeps
+        // its palette because colour carries meaning there.
+        let color = io::stdout().is_terminal()
+            && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+        print!("{}", cli::themes_text(color));
         return Ok(ExitCode::SUCCESS);
     }
 

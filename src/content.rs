@@ -191,20 +191,32 @@ pub fn generate(settings: &TestSettings, rng: &mut Rng) -> GeneratedTest {
             };
             let mut words = Vec::with_capacity(count);
             let mut previous = usize::MAX;
-            for _ in 0..count {
+            for position in 0..count {
                 let mut base = rng.below(WORDS.len());
                 if base == previous {
                     base = (base + 1 + rng.below(WORDS.len() - 1)) % WORDS.len();
                 }
                 previous = base;
-                words.push(decorate(base, rng, settings.punctuation, settings.numbers));
+                words.push(decorate(
+                    base,
+                    position,
+                    rng,
+                    settings.punctuation,
+                    settings.numbers,
+                ));
             }
             GeneratedTest { words, quote: None }
         }
     }
 }
 
-fn decorate(index: usize, rng: &mut Rng, punctuation: bool, numbers: bool) -> String {
+fn decorate(
+    index: usize,
+    position: usize,
+    rng: &mut Rng,
+    punctuation: bool,
+    numbers: bool,
+) -> String {
     if numbers && rng.chance(18) {
         let digits = 1 + rng.below(4);
         let mut out = String::with_capacity(digits);
@@ -219,7 +231,7 @@ fn decorate(index: usize, rng: &mut Rng, punctuation: bool, numbers: bool) -> St
         return base.to_owned();
     }
 
-    let capitalize = index == 0 || rng.chance(35);
+    let capitalize = position == 0 || rng.chance(35);
     let mut core = String::with_capacity(base.len());
     let mut chars = base.chars();
     if let Some(first) = chars.next() {
@@ -1083,17 +1095,26 @@ mod tests {
             .any(|w| w.chars().all(|c| c.is_ascii_digit()));
         assert!(has_punct);
         assert!(has_digits);
-        assert!(
-            generated.words[0]
-                .chars()
-                .next()
-                .unwrap()
-                .is_ascii_uppercase()
-        );
         for word in &generated.words {
             assert!(word.is_ascii());
             assert!(!word.is_empty());
             assert!(!word.contains(' '));
+        }
+    }
+
+    #[test]
+    fn punctuation_capitalizes_the_first_word_of_the_test() {
+        let mut s = settings(Mode::Words);
+        s.word_count = 10;
+        s.punctuation = true;
+        for seed in 0..25 {
+            let mut rng = Rng::from_seed(seed);
+            let generated = generate(&s, &mut rng);
+            let first = &generated.words[0];
+            assert!(
+                first.chars().any(|c| c.is_ascii_uppercase()),
+                "seed {seed}: {first:?}"
+            );
         }
     }
 

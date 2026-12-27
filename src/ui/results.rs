@@ -90,7 +90,7 @@ fn draw_heading(p: &mut Painter, view: &ResultsView, y: u16) {
 
     let max = left_limit.min(right.saturating_sub(p.x));
     let mut x = p.put(p.x, y, max, "results", title_style);
-    if badge_w > 0 {
+    if badge_w > 0 && badge_w <= p.w {
         p.put(right - badge_w, y, badge_w, badge, badge_style);
     }
     let sep = "  ·  ";

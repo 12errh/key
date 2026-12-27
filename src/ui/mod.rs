@@ -135,7 +135,7 @@ pub fn draw(buf: &mut Buffer, app: &App, now: Instant) {
         now,
     };
 
-    draw_topbar(&mut p);
+    draw_topbar(&mut p, app);
 
     if app.screen == Screen::Home && app.show_help {
         home::draw_help(&mut p);
@@ -149,14 +149,14 @@ pub fn draw(buf: &mut Buffer, app: &App, now: Instant) {
     }
 }
 
-fn draw_topbar(p: &mut Painter) {
+fn draw_topbar(p: &mut Painter, app: &App) {
     let theme = p.theme;
     // Cute brand mark with a tiny blink animation.
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let blink = (millis / 300) % 18 == 0;
+    let blink = (millis / 300).is_multiple_of(18);
     let face = if blink { "( -.-) " } else { "( ^.^) " };
     let brand = Style::new().fg(theme.accent).add_modifier(Modifier::BOLD);
     let name = Style::new().fg(theme.text).add_modifier(Modifier::BOLD);
@@ -166,16 +166,22 @@ fn draw_topbar(p: &mut Painter) {
     let remaining = p.right().saturating_sub(cursor);
     cursor = p.put(cursor, y, remaining, "key", name);
 
-    // Right side: current theme and the shortcut that cycles it.
+    // Right side: current theme and the shortcut that cycles it. Plain `t`
+    // only works on the home screen; elsewhere it is Ctrl+T.
     let label_w = span_width(theme.label);
-    let lockup_w = label_w + 2 + 7; // label + gap + "t theme"
+    let theme_hint = if app.screen == Screen::Home && !app.show_help {
+        "  t theme"
+    } else {
+        "  ^t theme"
+    };
+    let lockup_w = label_w + span_width(theme_hint);
     let left_used = cursor.saturating_sub(x);
     if p.w >= left_used + 2 + lockup_w {
         let rx = p.right() - lockup_w;
         let label_style = Style::new().fg(theme.sub);
         let hint_style = Style::new().fg(theme.muted);
         let end = p.put(rx, y, label_w, theme.label, label_style);
-        p.put(end, y, p.right() - end, "  t theme", hint_style);
+        p.put(end, y, p.right() - end, theme_hint, hint_style);
     }
 }
 
@@ -232,7 +238,14 @@ pub(crate) fn draw_hints(p: &mut Painter, y: u16, items: &[(&str, &str)]) {
         // first item only and let the rest clip rather than overlapping.
         let (key, desc) = items[0];
         let _ = p.put(x0, y, w, key, key_style);
-        let _ = p.put(x0 + (span_width(key) + 1).min(w), y, w, desc, desc_style);
+        let desc_x = x0 + (span_width(key) + 1).min(w);
+        let _ = p.put(
+            desc_x,
+            y,
+            p.right().saturating_sub(desc_x),
+            desc,
+            desc_style,
+        );
         return;
     }
     let mut x = x0 + (w - total) / 2;
@@ -423,9 +436,34 @@ mod tests {
         }
         // Before typing begins the sleek caret appears in focus + word rows.
         assert!(
-            caret_cells >= 1 && caret_cells <= 2,
+            (1..=2).contains(&caret_cells),
             "expected typing caret cells, got {caret_cells}"
         );
+    }
+
+    #[test]
+    fn narrow_hint_fallback_is_clipped_to_the_content_column() {
+        let theme = &crate::themes::THEMES[0];
+        let mut buf = Buffer::empty(Rect::new(0, 0, 60, 5));
+        let mut p = Painter {
+            buf: &mut buf,
+            area: Rect::new(0, 0, 60, 5),
+            x: 2,
+            w: 20,
+            theme,
+            now: Instant::now(),
+        };
+        draw_hints(&mut p, 0, &[("abcdef", "0123456789abcdefghij"), ("x", "y")]);
+        let row = row_text(&buf, 0);
+        assert!(row.contains("abcdef"), "{row}");
+        // Nothing may spill into the side margin past the content column.
+        for x in 22..60 {
+            let symbol = buf[(x, 0)].symbol();
+            assert!(
+                symbol == " " || symbol.is_empty(),
+                "stray glyph at {x}: {symbol:?}\n{row}"
+            );
+        }
     }
 
     #[test]
