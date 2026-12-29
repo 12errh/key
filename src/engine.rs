@@ -1,5 +1,6 @@
 //! The typing engine: input handling, timing and result metrics.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::content::{GeneratedTest, MAX_EXTRA_CHARS, Mode, Quote, TestSettings};
@@ -33,6 +34,8 @@ pub struct TestResult {
     pub chars_missed: u32,
     pub correct_keys: u32,
     pub incorrect_keys: u32,
+    /// Expected target characters that were mistyped, most frequent first.
+    pub weak_keys: Vec<(char, u32)>,
     pub quote: Option<Quote>,
     pub graph: Vec<GraphPoint>,
     pub finished_unix: u64,
@@ -60,6 +63,10 @@ pub struct TypingTest {
     chars_correct: u32,
     chars_incorrect: u32,
     chars_extra: u32,
+    weak_keys: BTreeMap<char, u32>,
+    /// Set when the final timed word is committed with space, including the
+    /// pool-exhausted case where `current` cannot advance any further.
+    all_words_committed: bool,
     result: Option<TestResult>,
 }
 
@@ -86,6 +93,8 @@ impl TypingTest {
             chars_correct: 0,
             chars_incorrect: 0,
             chars_extra: 0,
+            weak_keys: BTreeMap::new(),
+            all_words_committed: false,
             result: None,
         }
     }
@@ -213,6 +222,9 @@ impl TypingTest {
             } else {
                 self.chars_incorrect += 1;
             }
+            if let Some(expected) = expected {
+                *self.weak_keys.entry(expected as char).or_insert(0) += 1;
+            }
         }
         self.log.push(KeyLog {
             at_ms: now.saturating_duration_since(start).as_millis() as u64,
@@ -256,6 +268,7 @@ impl TypingTest {
         });
 
         if self.current + 1 >= self.words.len() {
+            self.all_words_committed = true;
             self.finish(now);
         } else {
             self.current += 1;
@@ -312,7 +325,7 @@ impl TypingTest {
                     limit
                 }
             }
-            Mode::Words | Mode::Quote => raw_elapsed.as_secs_f64().max(0.001),
+            Mode::Words | Mode::Quote | Mode::Custom => raw_elapsed.as_secs_f64().max(0.001),
         };
 
         let correct_keys = self.correct_keys;
@@ -330,6 +343,9 @@ impl TypingTest {
         let missed = self.missed_chars();
         let graph = self.build_graph(duration_secs);
         let consistency = self.consistency(duration_secs);
+        let mut weak_keys: Vec<(char, u32)> =
+            self.weak_keys.iter().map(|(&ch, &n)| (ch, n)).collect();
+        weak_keys.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
         let finished_unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -350,6 +366,7 @@ impl TypingTest {
             chars_missed: missed,
             correct_keys,
             incorrect_keys,
+            weak_keys,
             quote: self.quote,
             graph,
             finished_unix,
@@ -366,12 +383,15 @@ impl TypingTest {
             Mode::Time => {
                 // Only words the user actually committed (space) count as missed.
                 // The current in-progress word is not penalized when time runs out.
-                if self.current == 0 {
+                if self.all_words_committed {
+                    self.words.len() - 1
+                } else if self.current == 0 {
                     return 0;
+                } else {
+                    self.current - 1
                 }
-                self.current - 1
             }
-            Mode::Words | Mode::Quote => self.words.len() - 1,
+            Mode::Words | Mode::Quote | Mode::Custom => self.words.len() - 1,
         };
         for i in 0..=last {
             let target_len = self.words[i].len();
@@ -800,5 +820,64 @@ mod tests {
         assert_eq!(taken.descriptor, "words 1");
         assert!(test.result().is_none());
         sleep(Duration::from_millis(1));
+    }
+
+    #[test]
+    fn weak_keys_count_mistyped_target_characters_only() {
+        let t0 = Instant::now();
+        let mut test = test_with(&["abc"], Mode::Words, 30);
+        test.type_char('a', t0); // correct
+        test.type_char('x', t0); // target was 'b'
+        test.backspace(t0);
+        test.type_char('y', t0); // target was 'b' again
+        test.backspace(t0);
+        test.type_char('b', t0);
+        test.type_char('z', t0); // target was 'c'
+        test.backspace(t0);
+        test.type_char('c', t0); // finishes
+        assert!(test.finished());
+        let r = test.result().unwrap();
+        assert_eq!(r.weak_keys, vec![('b', 2), ('c', 1)]);
+        assert_eq!(r.correct_keys, 3);
+        assert_eq!(r.incorrect_keys, 3);
+    }
+
+    #[test]
+    fn backspace_retype_still_counts_both_keystrokes() {
+        // Documented semantics: correcting with backspace does not erase the
+        // earlier mistake from raw WPM or accuracy.
+        let t0 = Instant::now();
+        let mut test = test_with(&["ab"], Mode::Words, 30);
+        test.type_char('a', t0);
+        test.type_char('x', t0);
+        test.backspace(t0);
+        test.type_char('b', t0 + Duration::from_secs(6));
+        assert!(test.finished());
+        let r = test.result().unwrap();
+        assert_eq!(r.chars_correct, 2);
+        assert_eq!(r.chars_incorrect, 1);
+        assert_eq!(r.correct_keys, 2);
+        assert_eq!(r.incorrect_keys, 1);
+        // 2 correct keys in 6s -> 4 WPM; raw includes the corrected mistake.
+        assert!((r.wpm - 4.0).abs() < 1e-9);
+        assert!((r.raw - 6.0).abs() < 1e-9);
+        assert!((r.accuracy - 200.0 / 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn timed_pool_exhaustion_counts_last_committed_word_as_missed() {
+        let t0 = Instant::now();
+        let mut test = test_with(&["ab", "cd"], Mode::Time, 15);
+        test.type_char('a', t0);
+        test.press_space(t0 + Duration::from_secs(1)); // commits "ab" as "a"
+        assert_eq!(test.current, 1);
+        test.type_char('c', t0 + Duration::from_secs(2));
+        test.press_space(t0 + Duration::from_secs(3)); // commits final "cd" as "c"
+        assert!(test.finished());
+        let r = test.result().unwrap();
+        // "ab": 1 missed, "cd": 1 missed. The last committed word must count.
+        assert_eq!(r.chars_missed, 2);
+        assert!((r.duration_secs - 3.0).abs() < 1e-9);
+        assert_eq!(r.weak_keys, vec![]);
     }
 }

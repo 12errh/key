@@ -5,7 +5,9 @@ use std::time::Instant;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::config::{Config, Paths};
-use crate::content::{Mode, QuoteLength, Rng, TIME_OPTIONS, WORD_OPTIONS, generate};
+use crate::content::{
+    GeneratedTest, Mode, QuoteLength, Rng, TIME_OPTIONS, WORD_OPTIONS, custom_words, generate,
+};
 use crate::engine::{TestResult, TypingTest};
 use crate::history::{History, Record};
 
@@ -14,6 +16,7 @@ pub enum Screen {
     Home,
     Typing,
     Results,
+    Stats,
 }
 
 #[derive(Clone, Debug)]
@@ -27,6 +30,9 @@ pub struct ResultsView {
 
 pub struct App {
     pub config: Config,
+    /// Configuration as stored on disk. CLI overrides change `config` for the
+    /// session only; in-app changes are mirrored here before saving.
+    base_config: Config,
     pub history: History,
     pub paths: Paths,
     pub screen: Screen,
@@ -35,22 +41,38 @@ pub struct App {
     pub show_help: bool,
     pub should_quit: bool,
     pub dirty: bool,
+    /// When set, starting a test replays this custom word list (Tab restarts).
+    custom_text: Option<Vec<String>>,
+    /// Last persistence or input error, shown on the bottom row.
+    pub notice: Option<String>,
+    /// True when the terminal should use the 256-colour theme mapping.
+    pub colors_256: bool,
     persist: bool,
     rng: Rng,
     last_timer_label: Option<String>,
 }
 
 impl App {
-    pub fn new(
+    pub fn new(config: Config, history: History, paths: Paths, persist: bool, rng: Rng) -> Self {
+        let base = config.clone();
+        Self::new_with_base(config, base, history, paths, persist, rng)
+    }
+
+    /// Construct with a separate persisted baseline so CLI flags can overlay
+    /// the session without being written back by unrelated in-app changes.
+    pub fn new_with_base(
         mut config: Config,
+        mut base_config: Config,
         history: History,
         paths: Paths,
         persist: bool,
         rng: Rng,
     ) -> Self {
         config.sanitize();
+        base_config.sanitize();
         Self {
             config,
+            base_config,
             history,
             paths,
             screen: Screen::Home,
@@ -59,6 +81,9 @@ impl App {
             show_help: false,
             should_quit: false,
             dirty: true,
+            custom_text: None,
+            notice: None,
+            colors_256: false,
             persist,
             rng,
             last_timer_label: None,
@@ -74,15 +99,26 @@ impl App {
     /// is active. Kept to a 100ms cadence by the main loop.
     pub fn needs_tick(&self) -> bool {
         self.test.as_ref().is_some_and(TypingTest::is_running)
-            || matches!(self.screen, Screen::Typing)
-            || (matches!(self.screen, Screen::Home) && !self.show_help)
+            || (self.config.animations
+                && (matches!(self.screen, Screen::Typing)
+                    || (matches!(self.screen, Screen::Home) && !self.show_help)))
     }
 
     /// Generate a fresh test from the current config and switch to it.
     pub fn start_test(&mut self) {
         self.config.sanitize();
-        let settings = self.config.settings();
-        let generated = generate(&settings, &mut self.rng);
+        let mut settings = self.config.settings();
+        let generated = if let Some(words) = &self.custom_text {
+            settings.mode = Mode::Custom;
+            settings.punctuation = false;
+            settings.numbers = false;
+            GeneratedTest {
+                words: words.clone(),
+                quote: None,
+            }
+        } else {
+            generate(&settings, &mut self.rng)
+        };
         self.test = Some(TypingTest::new(settings, generated));
         self.results = None;
         self.show_help = false;
@@ -91,9 +127,47 @@ impl App {
         self.dirty = true;
     }
 
+    /// Start a one-off test from pasted/CLI custom text. Rejects empty or
+    /// non-ASCII input with a notice instead of starting a broken test.
+    pub fn start_custom_test(&mut self, text: &str) -> Result<(), String> {
+        match custom_words(text) {
+            Ok(words) => {
+                self.custom_text = Some(words);
+                if self
+                    .notice
+                    .as_deref()
+                    .is_some_and(|note| note.starts_with("custom text:"))
+                {
+                    self.notice = None;
+                }
+                self.start_test();
+                Ok(())
+            }
+            Err(err) => {
+                self.notice = Some(format!("custom text: {err}"));
+                self.dirty = true;
+                Err(err)
+            }
+        }
+    }
+
+    /// Bracketed paste: paste starts a custom test from home or results.
+    pub fn handle_paste(&mut self, text: String, _now: Instant) {
+        if self.screen == Screen::Typing {
+            self.notice = Some("finish or leave the current test before pasting".to_owned());
+            self.dirty = true;
+            return;
+        }
+        if self.show_help {
+            self.show_help = false;
+        }
+        let _ = self.start_custom_test(&text);
+    }
+
     pub fn abort_to_home(&mut self) {
         self.test = None;
         self.results = None;
+        self.custom_text = None;
         self.show_help = false;
         self.screen = Screen::Home;
         self.last_timer_label = None;
@@ -133,8 +207,9 @@ impl App {
             self.dirty = true;
         }
         // Gentle animation (home pulse / liquid typing caret).
-        if (matches!(self.screen, Screen::Home) && !self.show_help)
-            || matches!(self.screen, Screen::Typing)
+        if self.config.animations
+            && ((matches!(self.screen, Screen::Home) && !self.show_help)
+                || matches!(self.screen, Screen::Typing))
         {
             self.dirty = true;
         }
@@ -156,7 +231,23 @@ impl App {
         let record = Record::from_result(&result);
         self.history.push(record.clone());
         if self.persist {
-            let _ = History::append_to(&self.paths.history, &record);
+            match History::append_to(&self.paths.history, &record) {
+                Ok(()) => {
+                    if self
+                        .notice
+                        .as_deref()
+                        .is_some_and(|note| note.starts_with("history:"))
+                    {
+                        self.notice = None;
+                    }
+                }
+                Err(err) => {
+                    self.notice = Some(format!(
+                        "history: could not save {}: {err}",
+                        self.paths.history.display()
+                    ));
+                }
+            }
         }
         let tests_for_mode = self.history.count(&descriptor);
         self.results = Some(ResultsView {
@@ -171,9 +262,25 @@ impl App {
         self.dirty = true;
     }
 
-    fn save_config(&self) {
+    fn save_config(&mut self) {
         if self.persist {
-            let _ = self.config.save(&self.paths.config);
+            match self.base_config.save(&self.paths.config) {
+                Ok(()) => {
+                    if self
+                        .notice
+                        .as_deref()
+                        .is_some_and(|note| note.starts_with("config:"))
+                    {
+                        self.notice = None;
+                    }
+                }
+                Err(err) => {
+                    self.notice = Some(format!(
+                        "config: could not save {}: {err}",
+                        self.paths.config.display()
+                    ));
+                }
+            }
         }
     }
 
@@ -183,6 +290,7 @@ impl App {
         let mode = Mode::from_index(next);
         if self.config.mode != mode {
             self.config.mode = mode;
+            self.base_config.mode = mode;
             self.save_config();
             self.dirty = true;
         }
@@ -197,6 +305,7 @@ impl App {
                     .unwrap_or(1) as isize;
                 let next = (current + step).rem_euclid(TIME_OPTIONS.len() as isize) as usize;
                 self.config.time_secs = TIME_OPTIONS[next];
+                self.base_config.time_secs = TIME_OPTIONS[next];
             }
             Mode::Words => {
                 let current = WORD_OPTIONS
@@ -205,12 +314,16 @@ impl App {
                     .unwrap_or(1) as isize;
                 let next = (current + step).rem_euclid(WORD_OPTIONS.len() as isize) as usize;
                 self.config.word_count = WORD_OPTIONS[next];
+                self.base_config.word_count = WORD_OPTIONS[next];
             }
             Mode::Quote => {
                 let current = self.config.quote_length.index() as isize;
                 let next = (current + step).rem_euclid(QuoteLength::ALL.len() as isize) as usize;
-                self.config.quote_length = QuoteLength::from_index(next);
+                let length = QuoteLength::from_index(next);
+                self.config.quote_length = length;
+                self.base_config.quote_length = length;
             }
+            Mode::Custom => {}
         }
         self.save_config();
         self.dirty = true;
@@ -218,24 +331,28 @@ impl App {
 
     fn toggle_punctuation(&mut self) {
         self.config.punctuation = !self.config.punctuation;
+        self.base_config.punctuation = self.config.punctuation;
         self.save_config();
         self.dirty = true;
     }
 
     fn toggle_numbers(&mut self) {
         self.config.numbers = !self.config.numbers;
+        self.base_config.numbers = self.config.numbers;
         self.save_config();
         self.dirty = true;
     }
 
     fn toggle_live_stats(&mut self) {
         self.config.live_stats = !self.config.live_stats;
+        self.base_config.live_stats = self.config.live_stats;
         self.save_config();
         self.dirty = true;
     }
 
     fn cycle_theme(&mut self) {
         self.config.cycle_theme();
+        self.base_config.theme = self.config.theme.clone();
         self.save_config();
         self.dirty = true;
     }
@@ -285,6 +402,7 @@ impl App {
             Screen::Home => self.handle_home_key(code, ctrl),
             Screen::Typing => self.handle_typing_key(code, ctrl, now),
             Screen::Results => self.handle_results_key(code, ctrl),
+            Screen::Stats => self.handle_stats_key(code, ctrl),
         }
     }
 
@@ -321,6 +439,11 @@ impl App {
             KeyCode::Char('p') | KeyCode::Char('P') => self.toggle_punctuation(),
             KeyCode::Char('n') | KeyCode::Char('N') => self.toggle_numbers(),
             KeyCode::Char('s') | KeyCode::Char('S') => self.toggle_live_stats(),
+            KeyCode::Char('a') | KeyCode::Char('A') => {
+                self.screen = Screen::Stats;
+                self.show_help = false;
+                self.dirty = true;
+            }
             KeyCode::Char('?') => {
                 self.show_help = true;
                 self.dirty = true;
@@ -385,6 +508,17 @@ impl App {
         match code {
             KeyCode::Tab | KeyCode::Enter => self.start_test(),
             KeyCode::Esc => self.abort_to_home(),
+            _ => {}
+        }
+    }
+
+    fn handle_stats_key(&mut self, code: KeyCode, ctrl: bool) {
+        if ctrl {
+            return;
+        }
+        match code {
+            KeyCode::Esc => self.abort_to_home(),
+            KeyCode::Tab | KeyCode::Enter => self.start_test(),
             _ => {}
         }
     }
@@ -610,6 +744,7 @@ mod tests {
             chars_incorrect: 0,
             chars_extra: 0,
             chars_missed: 0,
+            weak_keys: vec![],
         });
         advance(&mut app, key(KeyCode::Enter), now);
         complete_current_words_test(&mut app, now);
@@ -821,8 +956,8 @@ mod tests {
 
         let reloaded = History::load(&paths.history);
         assert_eq!(reloaded.total(), 1);
-        assert_eq!(reloaded.count("words 10"), 1);
-        assert_eq!(reloaded.records()[0].descriptor, "words 10");
+        assert_eq!(reloaded.count("words 10 +numbers"), 1);
+        assert_eq!(reloaded.records()[0].descriptor, "words 10 +numbers");
         let saved = Config::load(&paths.config);
         assert_eq!(saved.mode, Mode::Words);
         assert_eq!(saved.word_count, 10);
@@ -833,7 +968,7 @@ mod tests {
         let app2 = App::new(config, history, paths, true, Rng::from_seed(8));
         assert_eq!(app2.config.mode, Mode::Words);
         assert_eq!(
-            app2.history.best("words 10").map(|v| v.round()),
+            app2.history.best("words 10 +numbers").map(|v| v.round()),
             Some(app.results.as_ref().unwrap().result.wpm.round())
         );
         fs::remove_dir_all(&dir).unwrap();
@@ -868,6 +1003,142 @@ mod tests {
         assert!(!paths.history.exists());
         assert_eq!(app.history.total(), 1, "in-memory history still updates");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn temp_paths(tag: &str) -> (std::path::PathBuf, Paths) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("key-app-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        (dir.clone(), Paths::in_dir(&dir))
+    }
+
+    #[test]
+    fn cli_overrides_stay_session_only_while_in_app_changes_persist() {
+        let (dir, paths) = temp_paths("overlay");
+        let base = Config::default();
+        let mut session = base.clone();
+        session.theme = "nord".into();
+        session.numbers = true;
+        session.live_stats = false;
+        let mut app = App::new_with_base(
+            session,
+            base,
+            History::default(),
+            paths.clone(),
+            true,
+            Rng::from_seed(3),
+        );
+        let now = Instant::now();
+        // In-app change: toggle numbers back off. Only that in-app change is
+        // saved; the CLI theme and live-stats overrides must not leak to disk.
+        advance(&mut app, ctrl('n'), now);
+        assert!(!app.config.numbers);
+        let saved = Config::load(&paths.config);
+        assert_eq!(saved.theme, "mocha");
+        assert!(saved.live_stats);
+        assert!(!saved.numbers);
+
+        // Cycling the theme is an in-app change and persists the new theme.
+        advance(&mut app, ctrl('t'), now);
+        let saved = Config::load(&paths.config);
+        assert_ne!(saved.theme, "nord");
+        assert!(saved.live_stats);
+        assert_eq!(app.config.theme, saved.theme);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn custom_text_runs_repeats_on_tab_and_clears_on_home() {
+        let mut app = app();
+        let now = Instant::now();
+        app.start_custom_test("  alpha   beta  ").unwrap();
+        assert_eq!(app.screen, Screen::Typing);
+        let test = app.test.as_ref().unwrap();
+        assert_eq!(test.settings.mode, Mode::Custom);
+        assert_eq!(test.words, vec!["alpha", "beta"]);
+        assert_eq!(test.settings.descriptor(), "custom");
+
+        for (i, ch) in "ab".chars().enumerate() {
+            advance(
+                &mut app,
+                key(KeyCode::Char(ch)),
+                now + std::time::Duration::from_millis(i as u64 * 100),
+            );
+        }
+        advance(
+            &mut app,
+            key(KeyCode::Char(' ')),
+            now + std::time::Duration::from_millis(300),
+        );
+        for (i, ch) in "beta".chars().enumerate() {
+            advance(
+                &mut app,
+                key(KeyCode::Char(ch)),
+                now + std::time::Duration::from_millis(400 + i as u64 * 100),
+            );
+        }
+        assert_eq!(app.screen, Screen::Results);
+        assert_eq!(app.history.total(), 1);
+        assert_eq!(app.history.records()[0].descriptor, "custom");
+
+        // Tab/Enter on results replays the same custom text.
+        advance(&mut app, key(KeyCode::Tab), now);
+        assert_eq!(app.screen, Screen::Typing);
+        assert_eq!(app.test.as_ref().unwrap().words, vec!["alpha", "beta"]);
+
+        // Leaving clears custom mode so Enter starts a normal configured test.
+        advance(&mut app, key(KeyCode::Esc), now);
+        assert_eq!(app.screen, Screen::Home);
+        advance(&mut app, key(KeyCode::Enter), now);
+        assert_eq!(app.test.as_ref().unwrap().settings.mode, Mode::Time);
+    }
+
+    #[test]
+    fn paste_starts_custom_test_and_rejects_bad_or_in_test_paste() {
+        let mut app = app();
+        let now = Instant::now();
+        app.handle_paste("  one   two ".to_owned(), now);
+        assert_eq!(app.screen, Screen::Typing);
+        assert_eq!(app.test.as_ref().unwrap().words, vec!["one", "two"]);
+
+        // Pastes during a running test are rejected with a visible notice.
+        app.handle_paste("other".to_owned(), now);
+        assert_eq!(app.screen, Screen::Typing);
+        assert_eq!(app.test.as_ref().unwrap().words, vec!["one", "two"]);
+        assert!(app.notice.as_deref().unwrap().contains("before pasting"));
+
+        let mut app = self::app();
+        app.handle_paste("héllo".to_owned(), now);
+        assert_eq!(app.screen, Screen::Home);
+        assert!(app.notice.as_deref().unwrap().contains("ASCII"));
+        assert!(app.test.is_none());
+
+        // A valid paste clears the previous custom-text notice.
+        app.handle_paste("ok".to_owned(), now);
+        assert!(app.notice.is_none());
+        assert_eq!(app.screen, Screen::Typing);
+    }
+
+    #[test]
+    fn animations_off_disables_idle_ticks_and_static_caret_still_works() {
+        let mut app = app();
+        app.config.animations = false;
+        assert!(!app.needs_tick());
+        app.start_test();
+        assert!(!app.needs_tick());
+        app.config.mode = Mode::Time;
+        app.start_test();
+        let first = app.test.as_ref().unwrap().words[0].chars().next().unwrap();
+        app.handle_key(key(KeyCode::Char(first)), Instant::now());
+        assert!(app.needs_tick(), "running timed test still needs ticks");
+        app.tick(Instant::now());
+        app.dirty = false;
+        app.tick(Instant::now());
+        assert!(!app.dirty, "no animation dirtying without animations");
     }
 
     #[test]

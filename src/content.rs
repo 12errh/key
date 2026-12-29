@@ -14,6 +14,9 @@ pub enum Mode {
     Time,
     Words,
     Quote,
+    /// A one-off test built from user-supplied text (`--text`, `--file` or
+    /// bracketed paste). Not part of the home-screen mode cycle.
+    Custom,
 }
 
 impl Mode {
@@ -24,6 +27,7 @@ impl Mode {
             Mode::Time => "time",
             Mode::Words => "words",
             Mode::Quote => "quote",
+            Mode::Custom => "custom",
         }
     }
 
@@ -32,6 +36,7 @@ impl Mode {
             Mode::Time => "time",
             Mode::Words => "words",
             Mode::Quote => "quote",
+            Mode::Custom => "custom",
         }
     }
 
@@ -49,6 +54,7 @@ impl Mode {
             Mode::Time => 0,
             Mode::Words => 1,
             Mode::Quote => 2,
+            Mode::Custom => 0,
         }
     }
 
@@ -109,13 +115,50 @@ pub struct TestSettings {
 
 impl TestSettings {
     /// Stable key used for personal bests and history.
+    ///
+    /// Modifier flags are appended for generated tests so a punctuation run
+    /// does not share a personal best with a plain run. Quotes ignore those
+    /// options, so they keep their legacy two-token descriptor. An unmodified
+    /// test keeps the exact legacy descriptor (`time 30`, `words 25`, ...).
     pub fn descriptor(&self) -> String {
-        match self.mode {
+        let mut out = match self.mode {
             Mode::Time => format!("time {}", self.time_secs),
             Mode::Words => format!("words {}", self.word_count),
             Mode::Quote => format!("quote {}", self.quote_length.id()),
+            Mode::Custom => "custom".to_owned(),
+        };
+        if matches!(self.mode, Mode::Time | Mode::Words) {
+            if self.punctuation {
+                out.push_str(" +punct");
+            }
+            if self.numbers {
+                out.push_str(" +numbers");
+            }
         }
+        out
     }
+}
+
+/// Normalize user-supplied custom text into words.
+///
+/// Only printable ASCII is accepted (the typing engine is byte-oriented, and
+/// terminal cell widths for arbitrary Unicode would make alignment ambiguous).
+/// Any run of whitespace separates words; empty input is rejected.
+pub fn custom_words(text: &str) -> Result<Vec<String>, String> {
+    if text.chars().any(|ch| !ch.is_ascii() && !ch.is_whitespace()) {
+        return Err("custom text must be printable ASCII only".to_owned());
+    }
+    if text
+        .chars()
+        .any(|ch| ch.is_ascii_control() && !ch.is_whitespace())
+    {
+        return Err("custom text contains unsupported control characters".to_owned());
+    }
+    let words: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+    if words.is_empty() {
+        return Err("custom text is empty".to_owned());
+    }
+    Ok(words)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,6 +250,10 @@ pub fn generate(settings: &TestSettings, rng: &mut Rng) -> GeneratedTest {
             }
             GeneratedTest { words, quote: None }
         }
+        Mode::Custom => GeneratedTest {
+            words: Vec::new(),
+            quote: None,
+        },
     }
 }
 
@@ -1125,5 +1172,34 @@ mod tests {
         for _ in 0..10 {
             assert_eq!(a.next_u64(), b.next_u64());
         }
+    }
+
+    #[test]
+    fn descriptors_include_modifiers_and_keep_legacy_plain_form() {
+        let mut s = settings(Mode::Words);
+        s.word_count = 25;
+        assert_eq!(s.descriptor(), "words 25");
+        s.punctuation = true;
+        assert_eq!(s.descriptor(), "words 25 +punct");
+        s.numbers = true;
+        assert_eq!(s.descriptor(), "words 25 +punct +numbers");
+
+        let mut quote = settings(Mode::Quote);
+        quote.punctuation = true;
+        quote.numbers = true;
+        assert_eq!(quote.descriptor(), "quote short");
+    }
+
+    #[test]
+    fn custom_words_normalizes_whitespace_and_rejects_bad_input() {
+        let words = custom_words("  hello,   world!\nnext  ").unwrap();
+        assert_eq!(words, vec!["hello,", "world!", "next"]);
+        assert!(custom_words("   \n\t ").unwrap_err().contains("empty"));
+        assert!(
+            custom_words("héllo").unwrap_err().contains("ASCII"),
+            "non-ascii must be rejected"
+        );
+        let custom = settings(Mode::Custom);
+        assert_eq!(custom.descriptor(), "custom");
     }
 }

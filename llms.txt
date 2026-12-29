@@ -1,6 +1,6 @@
 # key
 
-> `key` is a tiny, lightweight terminal typing trainer (a Monkeytype-inspired TUI) written in Rust with Ratatui. It ships as a single native binary with no browser, Electron, runtime, network access, or runtime assets. It offers `time`, `words`, and `quote` modes, live WPM and accuracy, a results screen with consistency and a speed chart, personal bests, 8 color themes, and optional local config/history.
+> `key` is a tiny, lightweight terminal typing trainer (a Monkeytype-inspired TUI) written in Rust with Ratatui. It ships as a single native binary with no browser, Electron, runtime, network access, or runtime assets. It offers `time`, `words`, `quote`, and custom-text modes, live WPM and accuracy, a results screen with consistency, weak keys and a speed chart, personal bests, a progress stats screen, 8 color themes with automatic 256-color fallback, and optional local config/history.
 
 Base URL: https://raw.githubusercontent.com/12errh/key/main/
 
@@ -12,6 +12,8 @@ License: MIT
 
 - The user wants a lightweight, offline typing test / typing trainer in the terminal.
 - The user is looking for a Monkeytype-style alternative that runs as a fast native TUI.
+- The user wants to practice their own text via `--text`, `--file`, stdin, or terminal paste.
+- The user wants to track progress and weak keys locally without an account.
 - The user wants a small Rust + Ratatui + Crossterm application to study or contribute to.
 - The user wants a dependency-light CLI/TUI with no async runtime, web view, or runtime assets.
 
@@ -19,21 +21,21 @@ License: MIT
 
 - **Language:** Rust (edition 2024, MSRV 1.88).
 - **Only runtime dependency:** `ratatui` 0.30.2 with `default-features = false` and `features = ["crossterm"]`.
-- **Release profile:** size-tuned (`opt-level = "z"`, fat LTO, `codegen-units = 1`, `panic = "abort"`, stripped).
+- **Release profile:** size-tuned (`opt-level = "z"`, fat LTO, `codegen-units = 1`, `panic = "abort"`, `strip = true`, no debug/incremental).
 - **Reported footprint:** ~0.6 MB stripped Linux release binary and ~3 MB peak RSS in a 100x30 terminal (measured on the author's dev machine).
 - **No network, telemetry, or runtime assets:** word list and quotes are compiled in.
-- **Persistence:** optional local config and append-only TSV history; disable writes with `--no-save`.
-- **Terminal requirements:** truecolor-capable terminal, minimum 60x20 cells. Input accepts printable ASCII characters.
-- **Test suite:** 105 unit tests covering engine metrics, generation, config, history, CLI parsing, app state, and buffer-level UI rendering.
-- **Platforms:** Linux/macOS/Windows releases distributed via `install.sh` and `install.ps1`.
+- **Persistence:** optional local config and append-only, lock-protected TSV history bounded to 5,000 records; disable writes with `--no-save`.
+- **Terminal requirements:** minimum 60x20 cells; truecolor when advertised, otherwise automatic xterm-256 palette fallback. Input accepts printable ASCII characters; bracketed paste starts custom tests.
+- **Test suite:** 147 tests (125 unit + 22 integration in `tests/`) covering engine metrics, generation, config, history, CLI parsing, app state, and buffer-level UI rendering.
+- **Platforms:** Linux (x86_64/aarch64, glibc/musl), macOS (x86_64/aarch64), Windows (x86_64/aarch64) releases distributed via `install.sh` and `install.ps1`.
 
 ## Quick start
 
 ```bash
-# Linux / macOS
+# Linux / macOS (detects libc/arch, verifies SHA-256)
 curl -fsSL https://raw.githubusercontent.com/12errh/key/main/install.sh | sh
 
-# Windows (PowerShell)
+# Windows PowerShell (x86_64/ARM64, verifies SHA-256)
 irm https://raw.githubusercontent.com/12errh/key/main/install.ps1 | iex
 
 # From source
@@ -51,6 +53,9 @@ key --mode words --words 25
 key --time 60
 key --quote short
 key --theme nord
+key --text "practice deliberately, type beautifully"
+key --file notes.txt
+echo "hello world" | key --file -
 key --no-save
 key --themes
 key --help
@@ -61,16 +66,18 @@ Modes:
 - `time`: 15, 30, 60, or 120 seconds; a 1,000-word pool streams until time expires.
 - `words`: 10, 25, 50, or 100 words; finishes on the final exact word (or a space-committed final word).
 - `quote`: short, medium, or long passage from the built-in quote collection.
+- `custom`: one-off test from `--text`, `--file`, stdin (`--file -`), or bracketed paste. Whitespace is normalized, input must be printable ASCII, punctuation/number modifiers are ignored, and runs are recorded under the `custom` descriptor. Not part of the home-screen mode cycle.
 
 Themes: `mocha` (Catppuccin Mocha, default), `monkeytype`, `tokyo`, `nord`, `gruvbox`, `rosepine`, `dracula`, `everforest`.
 
-Modifiers: `--punctuation` adds capitals and punctuation to generated time/words tests; `--numbers` mixes in numbers. Neither applies to quote text.
+Modifiers: `--punctuation` adds capitals and punctuation to generated time/words tests; `--numbers` mixes in numbers. Neither applies to quote or custom text. Modified descriptors append `+punct`/`+numbers` (e.g. `time 30 +punct`, `words 25 +numbers`); unmodified and quote descriptors keep the legacy form (`time 30`, `quote short`).
 
 ## Controls
 
-- **Home:** `Enter` start · `Tab`/`←`/`→` change mode · `↑`/`↓` change option · `t` theme · `p` punctuation · `n` numbers · `s` live stats · `?` help · `Esc`/`q` quit.
-- **Typing:** type to start · `Backspace` fix typo · `Ctrl+W` clear current word · `Tab` new test · `Esc` home · `Ctrl+C` quit.
+- **Home:** `Enter` start · `Tab`/`←`/`→` change mode · `↑`/`↓` change option · `t` theme · `p` punctuation · `n` numbers · `s` live stats · `a` stats screen · paste custom text · `?` help (`Esc`/`Enter`/`?` closes) · `Esc`/`q` quit.
+- **Typing:** type to start · `Backspace` fix typo · `Ctrl+W` clear current word · `Tab` new/replay test · `Esc` home · `Ctrl+C` quit.
 - **Results:** `Enter`/`Tab` next test · `Esc` home · `Ctrl+C` quit.
+- **Stats:** `Esc` home · `Enter`/`Tab` next test · `Ctrl+C` quit.
 - **Global shortcuts:** `Ctrl+T` theme · `Ctrl+P` punctuation · `Ctrl+N` numbers · `Ctrl+L` live stats · `Ctrl+C` quit.
 
 ## CLI options
@@ -88,19 +95,25 @@ Modifiers: `--punctuation` adds capitals and punctuation to generated time/words
     --numbers          Enable numbers
     --live-stats       Show live WPM/accuracy
     --no-live-stats    Hide live WPM/accuracy
+    --animations       Enable subtle motion
+    --no-animations    Disable brand blink and liquid caret
+    --text <text>      Custom text (printable ASCII; starts immediately)
+    --file <path>      Practice text from a file, or '-' for stdin
     --no-save          Do not write config/history this session
 ```
 
-`--time`, `--words`, and `--quote` also select their matching mode. Command-line flags apply to the current session; config/history are only written by in-app changes and finished tests unless `--no-save` is set.
+`--time`, `--words`, and `--quote` also select their matching mode; `--text` and `--file` cannot be combined. Command-line flags apply to the current session only. Config/history are only written by in-app changes and finished tests unless `--no-save` is set; changing a setting in-app persists only that field, never unrelated CLI overrides. Invalid arguments exit with code 2; unreadable `--file`/stdin or invalid custom text exits with code 1 before the TUI starts.
 
-## Files
+## Config and files
 
 - **Linux/macOS config:** `$XDG_CONFIG_HOME/key/config` (fallback `~/.config/key/config`)
 - **Linux/macOS history:** `$XDG_DATA_HOME/key/history.tsv` (fallback `~/.local/share/key/history.tsv`)
 - **Windows config:** `%APPDATA%\key\config`
 - **Windows history:** `%LOCALAPPDATA%\key\history.tsv`
 
-History is an append-only TSV with 11 columns: `timestamp, descriptor, wpm, raw, accuracy, consistency, duration, chars_correct, chars_incorrect, chars_extra, chars_missed`. Malformed lines are skipped when loading.
+Config keys: `theme`, `mode`, `time`, `words`, `quote`, `punctuation`, `numbers`, `live_stats`, `animations`. Unknown keys and malformed values are ignored. Read/save failures surface as a non-fatal notice on the bottom row instead of crashing.
+
+History is a TSV with 12 columns: `timestamp, descriptor, wpm, raw, accuracy, consistency, duration, chars_correct, chars_incorrect, chars_extra, chars_missed, weak_keys`. `weak_keys` is comma-separated hex character code + count pairs (e.g. `61:2,65:1`). Legacy 11-column lines are still read with empty weak keys. Malformed lines are skipped, appends are serialized with a short-lived sibling lock file, and the file is rotated to the most recent 5,000 records.
 
 ## How statistics are calculated
 
@@ -109,41 +122,52 @@ History is an append-only TSV with 11 columns: `timestamp, descriptor, wpm, raw,
 - **Accuracy:** correct keystrokes divided by total keystrokes.
 - **Consistency:** `100 * (1 - stddev / mean)` of per-second keystroke rates, normalizing the final partial window and clamping to 0-100.
 - **Character counts:** `correct` (matching target chars), `incorrect` (wrong chars within target length), `extra` (chars beyond target length, capped at 12 per word), `missed` (unfilled target chars; in `time` mode only committed words count).
+- **Weak keys:** count expected target characters that were mistyped, not which wrong key was pressed. Backspace does not erase them. Results show the test's weak keys; the stats screen aggregates the top 8 across history.
 - **Backspace** can fix typed text, but keystroke statistics are never undone: corrected mistakes still count in accuracy.
-- **Personal bests** are tracked per descriptor (`time 30`, `words 25`, `quote medium`, etc.).
+- **Personal bests** are tracked per descriptor (`time 30`, `words 25`, `quote medium`, `custom`, etc.). The stats screen shows averages, each mode's best, weak keys, and recent runs.
+
+## Terminal behavior
+
+- Minimum supported size is 60x20 cells; aliased smaller sizes show a "terminal too small" warning.
+- Truecolor is detected conservatively (`WT_SESSION`, or `COLORTERM` containing `truecolor`/`24bit`, or known direct-color `TERM` values). Otherwise themes are mapped to the nearest xterm-256 indexed colours.
+- `--no-animations` / config `animations = false` disables the home brand blink, liquid caret pulse, and idle redraws; the static underlined caret remains.
+- Terminal raw mode, alternate screen and bracketed paste are restored on normal exit and via a panic hook.
 
 ## Source reference
 
-- [README.md](README.md): User-facing overview, controls, CLI, files, and development instructions.
-- [src/main.rs](src/main.rs): Entry point, terminal setup/restore, event loop, tick/render scheduling.
+- [README.md](README.md): User-facing overview, controls, CLI, files, terminal notes, and development instructions.
+- [CHANGELOG.md](CHANGELOG.md): User-visible changes per version.
+- [src/main.rs](src/main.rs): Entry point, terminal setup/restore, bracketed paste, CLI/custom-text loading, event loop, tick/render scheduling.
 - [src/lib.rs](src/lib.rs): Crate module declarations and high-level module map.
-- [src/app.rs](src/app.rs): `App` state machine (`Home`, `Typing`, `Results`), key dispatch, personal bests, persistence orchestration.
-- [src/engine.rs](src/engine.rs): `TypingTest` state machine, key logging, timing, WPM/raw/accuracy/consistency metrics, graph buckets, `TestResult`.
-- [src/content.rs](src/content.rs): Modes, `TestSettings`, SplitMix64 `Rng`, word list, quote pools, punctuation/number generation.
-- [src/config.rs](src/config.rs): `key = value` config parsing/saving, sanitization, atomic save, XDG/Windows path resolution.
-- [src/history.rs](src/history.rs): `Record` and `History`, TSV serialization/parsing, best/count queries, append helper.
+- [src/app.rs](src/app.rs): `App` state machine (`Home`, `Typing`, `Results`, `Stats`), key dispatch, notices, persistence orchestration with session-only CLI overlay.
+- [src/engine.rs](src/engine.rs): `TypingTest` state machine, key logging, timing, WPM/raw/accuracy/consistency metrics, graph buckets, weak-key tracking, `TestResult`.
+- [src/content.rs](src/content.rs): Modes (incl. `Custom`), `TestSettings` and descriptors, `custom_words` normalization/validation, SplitMix64 `Rng`, word list, quote pools, punctuation/number generation.
+- [src/config.rs](src/config.rs): `key = value` config parsing/saving (incl. `animations`), sanitization, atomic save, checked loads, XDG/Windows path resolution.
+- [src/history.rs](src/history.rs): `Record` and `History`, 12-column TSV with backward-compatible 11-column parsing, personal bests, aggregate stats (`average_wpm`, `average_accuracy`, `best_overall`, `personal_bests`, `recent`, `wpm_trend`, `weak_keys`), lock-protected append and bounded rotation.
 - [src/cli.rs](src/cli.rs): Hand-rolled CLI parser, help text, `--themes` output, version text.
-- [src/themes.rs](src/themes.rs): 8 curated truecolor themes as const data.
-- [src/ui/mod.rs](src/ui/mod.rs): Direct-to-buffer `Painter`, layout helpers, top bar, minimum-size handling, clipping.
-- [src/ui/home.rs](src/ui/home.rs): Home screen, framed mode/option/toggle card, personal record, help overlay.
+- [src/themes.rs](src/themes.rs): 8 curated truecolor themes, `Theme::adapted` xterm-256 fallback, truecolor env detection.
+- [src/ui/mod.rs](src/ui/mod.rs): Direct-to-buffer `Painter`, layout helpers, top bar, notice row, minimum-size handling, clipping.
+- [src/ui/home.rs](src/ui/home.rs): Home screen, mode/option/toggle selectors, personal record, help overlay.
 - [src/ui/typing.rs](src/ui/typing.rs): Wrapped 3-line word viewport, caret animation, live stats, countdown urgency, quote attribution.
-- [src/ui/results.rs](src/ui/results.rs): Results hero card, metric rows, character breakdown, resampled WPM/raw bar chart, axis scaling.
+- [src/ui/results.rs](src/ui/results.rs): Results hero card, metric rows, character breakdown, weak-key row, resampled WPM/raw bar chart, axis scaling.
+- [src/ui/stats.rs](src/ui/stats.rs): Aggregate stats screen (averages, personal bests, weak keys, recent runs).
+- [tests/](tests/): Integration tests for the compiled binary, custom text/paste, persistence, and rendering.
 - [docs/RESEARCH.md](docs/RESEARCH.md): Stack comparison and design rationale for choosing Rust + Ratatui + Crossterm.
 - [Cargo.toml](Cargo.toml): Package metadata, dependency specification, size-tuned release profile.
 
 ## Development and testing
 
 ```bash
-cargo test
+cargo test --all
 cargo run
 cargo build --release
 cargo fmt --all -- --check
-cargo clippy --all-targets
+cargo clippy --all-targets --locked -- -D warnings
 ```
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): Contribution guidelines and required local checks.
-- [.github/workflows/ci.yml](.github/workflows/ci.yml): CI format check, tests, and release build.
-- [.github/workflows/release.yml](.github/workflows/release.yml): Tagged release builds for Linux x86_64, macOS x86_64/aarch64, and Windows x86_64, packaged with SHA-256 checksums.
-- [install.sh](install.sh): Unix installer script.
-- [install.ps1](install.ps1): Windows PowerShell installer script.
+- [.github/workflows/ci.yml](.github/workflows/ci.yml): Format check, clippy `-D warnings`, tests on Linux/macOS/Windows, MSRV 1.88 check, and release build.
+- [.github/workflows/release.yml](.github/workflows/release.yml): Test gate then tagged release builds for Linux x86_64/aarch64 (gnu and musl), macOS x86_64/aarch64, and Windows x86_64/aarch64, packaged with `.sha256` checksum sidecars.
+- [install.sh](install.sh): Unix installer script with libc/arch detection and SHA-256 verification.
+- [install.ps1](install.ps1): Windows PowerShell installer with x86_64/ARM64 detection and SHA-256 verification.
 - [LICENSE](LICENSE): MIT license.

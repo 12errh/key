@@ -8,9 +8,43 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
+  test:
+    name: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify tag matches Cargo.toml version
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match Cargo.toml version v${version}" >&2
+            exit 1
+          fi
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --all --locked
+
   build:
     name: build (${{ matrix.target }})
+    needs: test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -19,6 +53,15 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             archive: key-x86_64-unknown-linux-gnu.tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: key-aarch64-unknown-linux-gnu.tar.gz
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            archive: key-x86_64-unknown-linux-musl.tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            archive: key-aarch64-unknown-linux-musl.tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
             archive: key-aarch64-apple-darwin.tar.gz
@@ -28,6 +71,9 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             archive: key-x86_64-pc-windows-msvc.zip
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            archive: key-aarch64-pc-windows-msvc.zip
 
     steps:
       - uses: actions/checkout@v4
@@ -36,7 +82,21 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build (musl)
+        if: contains(matrix.target, 'musl')
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
       - name: Build
+        if: ${{ !contains(matrix.target, 'musl') }}
         run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package (Unix)
@@ -44,21 +104,21 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/key dist/key
+          cp "target/${{ matrix.target }}/release/key" dist/key
           chmod +x dist/key
-          tar -C dist -czf ${{ matrix.archive }} key
-          shasum -a 256 ${{ matrix.archive }} > ${{ matrix.archive }}.sha256
+          tar -C dist -czf "${{ matrix.archive }}" key
+          shasum -a 256 "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/key.exe dist/key.exe
+          cp "target/${{ matrix.target }}/release/key.exe" dist/key.exe
           cd dist
-          7z a ../${{ matrix.archive }} key.exe
+          7z a "../${{ matrix.archive }}" key.exe
           cd ..
-          sha256sum ${{ matrix.archive }} > ${{ matrix.archive }}.sha256
+          sha256sum "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

@@ -42,7 +42,7 @@ pub(crate) fn draw(p: &mut Painter, app: &App) {
     let start = centered_top(p.body_top(), p.body_bottom(), block_h);
     draw_meta(p, app, test, start);
     draw_live(p, app, test, start + 1);
-    draw_words(p, test, start + 3);
+    draw_words(p, app, test, start + 3);
     if let Some(quote) = test.quote() {
         let attribution = format!("— {}", quote.author);
         p.put_right(start + 6, &attribution, Style::new().fg(theme.muted));
@@ -72,6 +72,7 @@ fn draw_meta(p: &mut Painter, app: &App, test: &TypingTest, y: u16) {
         Mode::Time => format!(" {}", settings.time_secs),
         Mode::Words => format!(" {}", settings.word_count),
         Mode::Quote => format!(" {}", settings.quote_length.id()),
+        Mode::Custom => " custom".to_owned(),
     };
     let max = right.saturating_sub(x).saturating_sub(reserve);
     x = p.put(
@@ -88,7 +89,7 @@ fn draw_meta(p: &mut Painter, app: &App, test: &TypingTest, y: u16) {
         (settings.punctuation, "punctuation"),
         (settings.numbers, "numbers"),
     ] {
-        if !enabled || settings.mode == Mode::Quote {
+        if !enabled || matches!(settings.mode, Mode::Quote | Mode::Custom) {
             continue;
         }
         let max = right.saturating_sub(x).saturating_sub(reserve);
@@ -137,7 +138,12 @@ fn draw_live(p: &mut Painter, app: &App, test: &TypingTest, y: u16) {
     p.put(x, y, max, " acc", label_style);
 }
 
-fn liquid_caret_style(theme: &crate::themes::Theme) -> Style {
+fn liquid_caret_style(theme: &crate::themes::Theme, animated: bool) -> Style {
+    if !animated {
+        return Style::new()
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+    }
     // Smooth liquid pulse by blending accent toward text color.
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -224,7 +230,7 @@ pub(crate) fn wrap_lengths(lengths: &[usize], width: u16) -> WrapLayout {
 // Word rendering
 // ---------------------------------------------------------------------------
 
-fn draw_words(p: &mut Painter, test: &TypingTest, y0: u16) {
+fn draw_words(p: &mut Painter, app: &App, test: &TypingTest, y0: u16) {
     // Reserve enough columns for the current input, including extra letters
     // typed past the end of a word, so nothing overlaps its neighbours.
     let lengths: Vec<usize> = (0..test.words.len())
@@ -252,7 +258,15 @@ fn draw_words(p: &mut Painter, test: &TypingTest, y0: u16) {
         let is_current_line = start_line + row == current_line;
         for pos in line {
             let base_x = p.x + pos.col;
-            draw_word(p, test, pos.word, base_x, y, is_current_line);
+            draw_word(
+                p,
+                test,
+                pos.word,
+                base_x,
+                y,
+                is_current_line,
+                app.config.animations,
+            );
         }
     }
 }
@@ -264,6 +278,7 @@ fn draw_word(
     base_x: u16,
     y: u16,
     is_current_line: bool,
+    animations: bool,
 ) {
     let theme = p.theme;
     let target = &test.words[word_idx];
@@ -303,7 +318,7 @@ fn draw_word(
     if word_idx == test.current {
         let typed_len = typed_bytes.len();
         // Sleek liquid caret: underline with a smooth pulse.
-        let caret_style = liquid_caret_style(theme);
+        let caret_style = liquid_caret_style(&theme, animations);
 
         for (pos, &ch) in target_bytes.iter().enumerate() {
             let x = base_x + pos as u16;

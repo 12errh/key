@@ -4,11 +4,12 @@
 //! dependencies, and every message is written for a human.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use ratatui::style::Color;
 
 use crate::config::Config;
-use crate::content::{Mode, QuoteLength, TIME_OPTIONS, WORD_OPTIONS};
+use crate::content::{Mode, QuoteLength, TIME_OPTIONS, WORD_OPTIONS, custom_words};
 use crate::themes::THEMES;
 
 /// Parsed command-line flags. `None` means "leave the configured value alone".
@@ -26,12 +27,17 @@ pub struct Cli {
     pub punctuation: Option<bool>,
     pub numbers: Option<bool>,
     pub live_stats: Option<bool>,
+    pub animations: Option<bool>,
+    /// Inline custom text (normalized to single-space-separated words).
+    pub text: Option<String>,
+    /// File containing custom text; `-` reads standard input.
+    pub file: Option<PathBuf>,
 }
 
 impl Cli {
     /// Apply the flags to an in-memory configuration. Nothing is written to
-    /// disk here: command-line choices only persist if a later in-app change
-    /// saves the config.
+    /// disk here: command-line choices are a session-only overlay. In-app
+    /// changes persist only the fields changed in-app.
     pub fn apply(&self, config: &mut Config) {
         if let Some(theme) = &self.theme {
             config.theme = theme.clone();
@@ -56,6 +62,9 @@ impl Cli {
         }
         if let Some(value) = self.live_stats {
             config.live_stats = value;
+        }
+        if let Some(value) = self.animations {
+            config.animations = value;
         }
         config.sanitize();
     }
@@ -129,6 +138,23 @@ pub fn parse(args: &[String]) -> Result<Cli, CliError> {
                 reject_value(arg, name, inline)?;
                 cli.live_stats = Some(false);
             }
+            "--animations" => {
+                reject_value(arg, name, inline)?;
+                cli.animations = Some(true);
+            }
+            "--no-animations" => {
+                reject_value(arg, name, inline)?;
+                cli.animations = Some(false);
+            }
+            "--text" => {
+                let value = take_value(name, inline, args, &mut index)?;
+                let words = custom_words(value).map_err(CliError::new)?;
+                cli.text = Some(words.join(" "));
+            }
+            "--file" => {
+                let value = take_value(name, inline, args, &mut index)?;
+                cli.file = Some(PathBuf::from(value));
+            }
             "--theme" => {
                 let value = take_value(name, inline, args, &mut index)?;
                 let Some(theme) = crate::themes::Theme::by_id(value) else {
@@ -193,6 +219,11 @@ pub fn parse(args: &[String]) -> Result<Cli, CliError> {
             }
         }
     }
+    if cli.text.is_some() && cli.file.is_some() {
+        return Err(CliError::new(
+            "options '--text' and '--file' cannot be combined",
+        ));
+    }
     Ok(cli)
 }
 
@@ -223,7 +254,7 @@ fn take_value<'a>(
         None => {
             let next = args.get(*index).map(String::as_str);
             match next {
-                Some(value) if !value.starts_with('-') => {
+                Some(value) if !value.starts_with('-') || value == "-" => {
                     *index += 1;
                     Some(value)
                 }
@@ -265,12 +296,18 @@ Options:
       --numbers          mix numbers into generated tests
       --live-stats       show live wpm and accuracy while typing (default)
       --no-live-stats    hide live wpm and accuracy while typing
+      --animations       enable subtle motion (default)
+      --no-animations    disable the brand blink and liquid caret
+      --text <text>      custom text (printable ASCII; starts immediately)
+      --file <path>      practice text from a file, or '-' for stdin
       --no-save          do not write config or history in this session
 
 Keys:
-  home      enter start · tab/←→ mode · ↑↓ option · t/p/n/s toggles · ? help
+  home      enter start · tab/←→ mode · ↑↓ option · t/p/n/s toggles
+            a stats · ? help · paste custom text
   typing    type to start · backspace fix · ^w clear word · tab new · esc home
   results   enter/tab next test · esc home
+  stats     esc home · ctrl+c quit
   anywhere  ^T theme · ^P punct · ^N numbers · ^L stats · ^C quit
   in help   esc, enter or ? to close
 
@@ -278,8 +315,8 @@ Files:
   config    $XDG_CONFIG_HOME/key/config     (~/.config/key/config)
   history   $XDG_DATA_HOME/key/history.tsv  (~/.local/share/key/history.tsv)
 
-Command-line flags apply to this session only; nothing is saved until you
-change a setting inside the app.
+Command-line flags apply to this session only. Changing a setting inside the
+app saves only that in-app change, never the command-line overrides.
 ";
 
 pub fn help_text() -> &'static str {
@@ -391,11 +428,13 @@ mod tests {
             "--numbers",
             "--live-stats",
             "--no-save",
+            "--no-animations",
         ]))
         .unwrap();
         assert_eq!(cli.punctuation, Some(true));
         assert_eq!(cli.numbers, Some(true));
         assert_eq!(cli.live_stats, Some(true));
+        assert_eq!(cli.animations, Some(false));
         assert!(cli.no_save);
 
         // Last flag wins for opposing live-stats switches.
@@ -403,6 +442,29 @@ mod tests {
         assert_eq!(off.live_stats, Some(false));
         let on = parse(&args(&["--no-live-stats", "--live-stats"])).unwrap();
         assert_eq!(on.live_stats, Some(true));
+    }
+
+    #[test]
+    fn custom_text_and_file_flags_parse_and_reject_conflicts() {
+        let cli = parse(&args(&["--text", "  hello,   world!\nnext  "])).unwrap();
+        assert_eq!(cli.text.as_deref(), Some("hello, world! next"));
+        assert!(cli.file.is_none());
+
+        let inline = parse(&args(&["--text=alpha beta"])).unwrap();
+        assert_eq!(inline.text.as_deref(), Some("alpha beta"));
+
+        let file = parse(&args(&["--file", "-"])).unwrap();
+        assert_eq!(file.file, Some(PathBuf::from("-")));
+        assert!(file.text.is_none());
+
+        let err = parse(&args(&["--text", "one", "--file", "words.txt"])).unwrap_err();
+        assert!(err.to_string().contains("cannot be combined"), "{err}");
+
+        let err = parse(&args(&["--text", "héllo"])).unwrap_err();
+        assert!(err.to_string().contains("ASCII"), "{err}");
+
+        let err = parse(&args(&["--text", "   "])).unwrap_err();
+        assert!(err.to_string().contains("empty"), "{err}");
     }
 
     #[test]
@@ -455,7 +517,9 @@ mod tests {
 
     #[test]
     fn missing_or_empty_values_are_rejected() {
-        for flag in ["--theme", "--mode", "--time", "--words", "--quote"] {
+        for flag in [
+            "--theme", "--mode", "--time", "--words", "--quote", "--text", "--file",
+        ] {
             let err = parse(&args(&[flag])).unwrap_err();
             assert!(
                 err.to_string()
@@ -488,6 +552,8 @@ mod tests {
             "--numbers",
             "--live-stats",
             "--no-live-stats",
+            "--animations",
+            "--no-animations",
         ] {
             let err = parse(&args(&[&format!("{flag}=yes")])).unwrap_err();
             assert!(
@@ -637,6 +703,10 @@ mod tests {
             "--numbers",
             "--live-stats",
             "--no-live-stats",
+            "--no-animations",
+            "--animations",
+            "--text",
+            "--file",
             "--no-save",
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",

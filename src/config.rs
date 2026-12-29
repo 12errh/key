@@ -18,6 +18,8 @@ pub struct Config {
     pub punctuation: bool,
     pub numbers: bool,
     pub live_stats: bool,
+    /// Subtle motion: brand blink and liquid typing caret.
+    pub animations: bool,
 }
 
 impl Default for Config {
@@ -31,6 +33,7 @@ impl Default for Config {
             punctuation: false,
             numbers: false,
             live_stats: true,
+            animations: true,
         }
     }
 }
@@ -75,12 +78,21 @@ impl Config {
             .to_owned();
     }
 
-    /// Load configuration. A missing or unreadable file yields defaults.
-    /// Unknown keys and malformed values are ignored.
+    /// Load configuration. A missing file yields defaults; unknown keys and
+    /// malformed values are ignored.
     pub fn load(path: &Path) -> Config {
+        Self::load_checked(path).0
+    }
+
+    /// Load configuration and report read failures other than a missing file.
+    pub fn load_checked(path: &Path) -> (Config, Option<String>) {
         match fs::read_to_string(path) {
-            Ok(text) => Config::parse(&text),
-            Err(_) => Config::default(),
+            Ok(text) => (Config::parse(&text), None),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (Config::default(), None),
+            Err(err) => (
+                Config::default(),
+                Some(format!("could not read config {}: {err}", path.display())),
+            ),
         }
     }
 
@@ -130,6 +142,11 @@ impl Config {
                         config.live_stats = flag;
                     }
                 }
+                "animations" => {
+                    if let Some(flag) = parse_bool(value) {
+                        config.animations = flag;
+                    }
+                }
                 _ => {}
             }
         }
@@ -147,7 +164,8 @@ impl Config {
              quote = {}\n\
              punctuation = {}\n\
              numbers = {}\n\
-             live_stats = {}\n",
+             live_stats = {}\n\
+             animations = {}\n",
             self.theme,
             self.mode.id(),
             self.time_secs,
@@ -155,7 +173,8 @@ impl Config {
             self.quote_length.id(),
             self.punctuation,
             self.numbers,
-            self.live_stats
+            self.live_stats,
+            self.animations
         )
     }
 
@@ -276,6 +295,7 @@ mod tests {
             punctuation = yes\n\
             numbers = 1\n\
             live_stats = off\n\
+            animations = false\n\
             unknown = whatever\n\
             malformed line\n\
             words = nope\n";
@@ -288,6 +308,7 @@ mod tests {
         assert!(config.punctuation);
         assert!(config.numbers);
         assert!(!config.live_stats);
+        assert!(!config.animations);
     }
 
     #[test]

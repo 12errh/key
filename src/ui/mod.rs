@@ -16,6 +16,7 @@ use crate::themes::Theme;
 
 mod home;
 mod results;
+mod stats;
 mod typing;
 
 pub const MIN_WIDTH: u16 = 60;
@@ -39,7 +40,7 @@ pub(crate) struct Painter<'a> {
     pub x: u16,
     /// Width of the centered content column.
     pub w: u16,
-    pub theme: &'static Theme,
+    pub theme: Theme,
     pub now: Instant,
 }
 
@@ -112,7 +113,7 @@ pub(crate) fn centered_top(top: u16, bottom: u16, height: u16) -> u16 {
 /// Paint the entire frame for `app` at instant `now`.
 pub fn draw(buf: &mut Buffer, app: &App, now: Instant) {
     let area = buf.area;
-    let theme = app.config.theme();
+    let theme = app.config.theme().adapted(app.colors_256);
 
     // Start from a clean slate every frame, then wash the whole terminal in
     // the theme background so no default-background patches ever show.
@@ -120,7 +121,7 @@ pub fn draw(buf: &mut Buffer, app: &App, now: Instant) {
     buf.set_style(area, Style::new().bg(theme.bg).fg(theme.text));
 
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
-        draw_too_small(buf, area, theme);
+        draw_too_small(buf, area, &theme);
         return;
     }
 
@@ -146,17 +147,24 @@ pub fn draw(buf: &mut Buffer, app: &App, now: Instant) {
         Screen::Home => home::draw(&mut p, app),
         Screen::Typing => typing::draw(&mut p, app),
         Screen::Results => results::draw(&mut p, app),
+        Screen::Stats => stats::draw(&mut p, app),
+    }
+
+    if let Some(notice) = &app.notice {
+        let y = p.area.bottom().saturating_sub(1);
+        let style = Style::new().fg(theme.error).add_modifier(Modifier::BOLD);
+        p.put_centered(y, notice, style);
     }
 }
 
 fn draw_topbar(p: &mut Painter, app: &App) {
     let theme = p.theme;
-    // Cute brand mark with a tiny blink animation.
+    // Cute brand mark with a tiny blink animation (disabled with animations).
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let blink = (millis / 300).is_multiple_of(18);
+    let blink = app.config.animations && (millis / 300).is_multiple_of(18);
     let face = if blink { "( -.-) " } else { "( ^.^) " };
     let brand = Style::new().fg(theme.accent).add_modifier(Modifier::BOLD);
     let name = Style::new().fg(theme.text).add_modifier(Modifier::BOLD);
@@ -450,7 +458,7 @@ mod tests {
             area: Rect::new(0, 0, 60, 5),
             x: 2,
             w: 20,
-            theme,
+            theme: *theme,
             now: Instant::now(),
         };
         draw_hints(&mut p, 0, &[("abcdef", "0123456789abcdefghij"), ("x", "y")]);
@@ -464,6 +472,40 @@ mod tests {
                 "stray glyph at {x}: {symbol:?}\n{row}"
             );
         }
+    }
+
+    #[test]
+    fn fallback_palette_replaces_every_truecolor_cell() {
+        let mut app = test_app(8);
+        app.colors_256 = true;
+        app.start_test();
+        let theme = app.config.theme().adapted(true);
+        let buf = render(&app, 72, 24);
+        assert_eq!(buf[(0, 0)].bg, theme.bg);
+        for y in 0..24 {
+            for x in 0..72 {
+                let cell = &buf[(x, y)];
+                assert!(
+                    !matches!(cell.fg, ratatui::style::Color::Rgb(..)),
+                    "truecolor fg leaked at {x},{y}: {:?}",
+                    cell.fg
+                );
+                assert!(
+                    !matches!(cell.bg, ratatui::style::Color::Rgb(..)),
+                    "truecolor bg leaked at {x},{y}: {:?}",
+                    cell.bg
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn notices_are_rendered_on_the_bottom_row() {
+        let mut app = test_app(9);
+        app.notice = Some("config: could not save /denied: permission denied".to_owned());
+        let buf = render(&app, 80, 24);
+        let bottom = row_text(&buf, 23);
+        assert!(bottom.contains("could not save"), "{bottom}");
     }
 
     #[test]

@@ -158,6 +158,99 @@ impl Theme {
     pub fn next_index(current: usize) -> usize {
         (current + 1) % THEMES.len()
     }
+
+    /// Convert every truecolor slot to the nearest xterm-256 colour when the
+    /// terminal does not advertise 24-bit colour support.
+    pub fn adapted(self, colors_256: bool) -> Theme {
+        if !colors_256 {
+            return self;
+        }
+        Theme {
+            id: self.id,
+            label: self.label,
+            bg: rgb_to_256(self.bg),
+            panel: rgb_to_256(self.panel),
+            surface: rgb_to_256(self.surface),
+            text: rgb_to_256(self.text),
+            sub: rgb_to_256(self.sub),
+            muted: rgb_to_256(self.muted),
+            accent: rgb_to_256(self.accent),
+            alt: rgb_to_256(self.alt),
+            error: rgb_to_256(self.error),
+            success: rgb_to_256(self.success),
+        }
+    }
+}
+
+/// Map an RGB colour to the closest xterm-256 palette entry (6x6x6 colour
+/// cube or the 24-step grayscale ramp).
+pub fn rgb_to_256(color: Color) -> Color {
+    let Color::Rgb(r, g, b) = color else {
+        return color;
+    };
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let nearest_level = |value: u8| -> usize {
+        LEVELS
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, level)| (**level as i32 - value as i32).abs())
+            .map(|(index, _)| index)
+            .unwrap_or(0)
+    };
+    let (ri, gi, bi) = (nearest_level(r), nearest_level(g), nearest_level(b));
+    let cube_idx = (16 + 36 * ri + 6 * gi + bi) as u8;
+    let dist = |a: (u8, u8, u8), c: (u8, u8, u8)| -> i32 {
+        let dr = a.0 as i32 - c.0 as i32;
+        let dg = a.1 as i32 - c.1 as i32;
+        let db = a.2 as i32 - c.2 as i32;
+        dr * dr + dg * dg + db * db
+    };
+    let cube_rgb = (LEVELS[ri], LEVELS[gi], LEVELS[bi]);
+    let gray_avg = (r as u16 + g as u16 + b as u16) as f32 / 3.0;
+    let gray_step = ((gray_avg - 8.0) / 10.0).round().clamp(0.0, 23.0) as u8;
+    let gray_value = 8 + gray_step * 10;
+    let gray_idx = 232 + gray_step;
+    let gray_rgb = (gray_value, gray_value, gray_value);
+    let cube_dist = dist((r, g, b), cube_rgb);
+    let gray_dist = dist((r, g, b), gray_rgb);
+    if gray_dist < cube_dist {
+        Color::Indexed(gray_idx)
+    } else {
+        Color::Indexed(cube_idx)
+    }
+}
+
+/// True when the terminal environment advertises 24-bit colour support.
+/// Detection is intentionally conservative: without a hint the UI falls back
+/// to the xterm-256 palette instead of assuming truecolor.
+pub fn detect_truecolor() -> bool {
+    truecolor_from_env(
+        std::env::var("COLORTERM").ok().as_deref(),
+        std::env::var("TERM").ok().as_deref(),
+        std::env::var_os("WT_SESSION").is_some(),
+    )
+}
+
+pub fn truecolor_from_env(
+    colorterm: Option<&str>,
+    term: Option<&str>,
+    windows_terminal: bool,
+) -> bool {
+    if windows_terminal {
+        return true;
+    }
+    let colorterm = colorterm.unwrap_or_default().to_ascii_lowercase();
+    if colorterm.contains("truecolor") || colorterm.contains("24bit") {
+        return true;
+    }
+    let term = term.unwrap_or_default().to_ascii_lowercase();
+    term.contains("truecolor")
+        || term.contains("24bit")
+        || term.contains("direct")
+        || term.contains("kitty")
+        || term.contains("wezterm")
+        || term.contains("alacritty")
+        || term == "xterm-ghostty"
 }
 
 #[cfg(test)]
@@ -181,5 +274,47 @@ mod tests {
     fn lookup_is_trimmed_and_case_insensitive() {
         assert_eq!(Theme::by_id("  MoChA ").unwrap().id, "mocha");
         assert!(Theme::by_id("does-not-exist").is_none());
+    }
+
+    #[test]
+    fn truecolor_detection_is_conservative_and_honours_hints() {
+        assert!(!truecolor_from_env(None, Some("xterm"), false));
+        assert!(!truecolor_from_env(Some(""), Some("screen"), false));
+        assert!(truecolor_from_env(
+            Some("truecolor"),
+            Some("xterm-256color"),
+            false
+        ));
+        assert!(truecolor_from_env(Some("24bit"), None, false));
+        assert!(truecolor_from_env(None, Some("xterm-direct"), false));
+        assert!(truecolor_from_env(None, Some("xterm-kitty"), false));
+        assert!(truecolor_from_env(None, Some("screen"), true));
+    }
+
+    #[test]
+    fn rgb_colours_map_to_256_palette_entries() {
+        assert_eq!(rgb_to_256(Color::Rgb(255, 255, 255)), Color::Indexed(231));
+        assert_eq!(rgb_to_256(Color::Rgb(0, 0, 0)), Color::Indexed(16));
+        assert_eq!(rgb_to_256(Color::Rgb(128, 128, 128)), Color::Indexed(244));
+        assert_eq!(rgb_to_256(Color::Indexed(9)), Color::Indexed(9));
+        for theme in THEMES {
+            let adapted = theme.adapted(true);
+            for color in [
+                adapted.bg,
+                adapted.panel,
+                adapted.surface,
+                adapted.text,
+                adapted.sub,
+                adapted.muted,
+                adapted.accent,
+                adapted.alt,
+                adapted.error,
+                adapted.success,
+            ] {
+                assert!(matches!(color, Color::Indexed(_)), "{}", theme.id);
+            }
+            // Truecolor adaptation preserves exact palette values.
+            assert_eq!(theme.adapted(false).bg, theme.bg);
+        }
     }
 }

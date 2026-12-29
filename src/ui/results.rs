@@ -56,6 +56,7 @@ pub(crate) fn draw(p: &mut Painter, app: &App) {
     let card_y = start + 2;
     let stats_y = card_y + 3;
     let chars_y = stats_y + 1;
+    let weak_y = chars_y + 1;
     let legend_y = chars_y + 2;
     let plot_y = legend_y + 1;
 
@@ -63,6 +64,7 @@ pub(crate) fn draw(p: &mut Painter, app: &App) {
     draw_hero(p, view, card_y);
     draw_stats(p, result, stats_y);
     draw_chars(p, result, chars_y);
+    draw_weak_keys(p, result, weak_y);
     draw_legend(p, result, legend_y);
     draw_graph(p, result, plot_y, graph_h);
 }
@@ -182,6 +184,31 @@ fn draw_chars(p: &mut Painter, result: &TestResult, y: u16) {
         ),
     ];
     draw_metric_row(p, y, &items);
+}
+
+fn draw_weak_keys(p: &mut Painter, result: &TestResult, y: u16) {
+    let theme = p.theme;
+    let label_style = Style::new().fg(theme.muted);
+    let x = p.put_left(y, "weak keys", label_style);
+    let max = p.right().saturating_sub(x);
+    if result.weak_keys.is_empty() {
+        let _ = p.put(
+            x,
+            y,
+            max.saturating_sub(1),
+            " none",
+            Style::new().fg(theme.muted),
+        );
+        return;
+    }
+    let text = result
+        .weak_keys
+        .iter()
+        .take(8)
+        .map(|(ch, count)| format!(" {ch}×{count}"))
+        .collect::<String>();
+    let style = Style::new().fg(theme.error).add_modifier(Modifier::BOLD);
+    let _ = p.put(x, y, max, &text, style);
 }
 
 /// One row of "label value" metrics, justified across the content column.
@@ -508,6 +535,7 @@ mod tests {
             chars_missed: 3,
             correct_keys: 211,
             incorrect_keys: 6,
+            weak_keys: vec![('e', 2), ('r', 1)],
             quote: None,
             graph: sample_graph(),
             finished_unix: 1_700_000_000,
@@ -573,6 +601,8 @@ mod tests {
                 "incorrect 5",
                 "extra 1",
                 "missed 3",
+                "weak keys",
+                "e×2",
                 "wpm",
                 "raw",
                 "errors 3",
@@ -722,6 +752,7 @@ mod tests {
             chars_missed: 0,
             correct_keys: 0,
             incorrect_keys: 0,
+            weak_keys: vec![],
             quote: None,
             graph: vec![
                 GraphPoint {

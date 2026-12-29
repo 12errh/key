@@ -1,12 +1,14 @@
 //! `key` — a tiny, beautiful typing trainer for the terminal.
 
 use std::env;
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Read};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event};
+use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
+use ratatui::crossterm::execute;
 
 use key::app::App;
 use key::cli::{self, Cli};
@@ -75,14 +77,54 @@ fn real_main() -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Read custom text requested on the command line (`--text` or `--file`).
+fn custom_text_from_cli(cli: &Cli) -> Result<Option<String>, String> {
+    if let Some(text) = &cli.text {
+        return Ok(Some(text.clone()));
+    }
+    let Some(path) = &cli.file else {
+        return Ok(None);
+    };
+    if path == Path::new("-") {
+        let mut text = String::new();
+        io::stdin()
+            .read_to_string(&mut text)
+            .map_err(|err| format!("cannot read custom text from stdin: {err}"))?;
+        return Ok(Some(text));
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| format!("cannot read --file {}: {err}", path.display()))?;
+    Ok(Some(text))
+}
+
 /// Load state, take over the terminal, run the event loop and restore it.
 fn run(cli: Cli) -> Result<(), String> {
     let paths = Paths::from_env();
     // Config and history are always read, even with --no-save.
-    let mut config = Config::load(&paths.config);
+    let (mut config, mut notice) = Config::load_checked(&paths.config);
+    let base_config = config.clone();
     cli.apply(&mut config);
-    let history = History::load(&paths.history);
-    let mut app = App::new(config, history, paths, !cli.no_save, Rng::from_entropy());
+    let (history, history_notice) = History::load_checked(&paths.history);
+    if notice.is_none() {
+        notice = history_notice;
+    }
+    let custom_text = custom_text_from_cli(&cli)?;
+
+    let mut app = App::new_with_base(
+        config,
+        base_config,
+        history,
+        paths,
+        !cli.no_save,
+        Rng::from_entropy(),
+    );
+    app.notice = notice;
+    app.colors_256 = !key::themes::detect_truecolor();
+    if let Some(text) = custom_text
+        && let Err(err) = app.start_custom_test(&text)
+    {
+        return Err(err);
+    }
 
     // Colour is functional in this interface: it separates correct from
     // mistyped letters and shows which option is active. Keep the themed
@@ -91,7 +133,19 @@ fn run(cli: Cli) -> Result<(), String> {
 
     let mut terminal =
         ratatui::try_init().map_err(|err| format!("cannot start terminal: {err}"))?;
+    execute!(io::stdout(), EnableBracketedPaste)
+        .map_err(|err| format!("cannot enable bracketed paste: {err}"))?;
+    // If the app panics while the terminal is in raw/alternate mode, leave
+    // bracketed paste and restore the terminal before the previous hook runs.
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
+        ratatui::restore();
+        previous_hook(info);
+    }));
+
     let result = event_loop(&mut terminal, &mut app);
+    let _ = execute!(io::stdout(), DisableBracketedPaste);
     ratatui::restore();
     result.map_err(|err| format!("terminal error: {err}"))
 }
@@ -127,6 +181,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
 fn dispatch(app: &mut App, event: Event) {
     match event {
         Event::Key(key) => app.handle_key(key, Instant::now()),
+        Event::Paste(text) => app.handle_paste(text, Instant::now()),
         Event::Resize(_, _) => app.dirty = true,
         _ => {}
     }

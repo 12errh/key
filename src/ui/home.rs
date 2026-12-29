@@ -33,7 +33,8 @@ pub(crate) fn draw(p: &mut Painter, app: &App) {
             ("t", "theme"),
             ("p", "punct"),
             ("n", "numbers"),
-            ("s", "stats"),
+            ("s", "live stats"),
+            ("a", "stats"),
             ("esc", "quit"),
         ],
     );
@@ -106,7 +107,11 @@ fn draw_options(p: &mut Painter, y: u16, config: &Config) {
                 .position(|&q| q == settings.quote_length)
                 .unwrap_or(0),
         ),
+        Mode::Custom => (Vec::new(), 0),
     };
+    if values.is_empty() {
+        return;
+    }
     let gap = 1u16;
     let total: u16 =
         values.iter().map(|v| span_width(v) + 2).sum::<u16>() + gap * (values.len() as u16 - 1);
@@ -269,14 +274,16 @@ pub(crate) fn draw_help(p: &mut Painter) {
         plain,
     );
     draw_pair(p, ix + 2, row(4), right, &[("↑↓", "change option")], plain);
+    draw_pair(p, col2, row(4), right, &[("a", "stats screen")], plain);
     draw_pair(
         p,
-        col2,
-        row(4),
+        ix + 2,
+        row(5),
         right,
         &[("t p n s", "quick settings")],
         plain,
     );
+    draw_pair(p, col2, row(5), right, &[("paste", "custom text")], plain);
 
     // Section: typing.
     let _ = p.put(ix, row(6), iw, "typing", section_style);
@@ -306,7 +313,7 @@ pub(crate) fn draw_help(p: &mut Painter) {
         ("^t", "theme"),
         ("^p", "punct"),
         ("^n", "numbers"),
-        ("^l", "stats"),
+        ("^l", "live stats"),
     ] {
         x = draw_pair_x(p, x, row(11), right, &[(key, desc)], note_sep) + 2;
     }
@@ -463,6 +470,7 @@ mod tests {
             chars_incorrect: 0,
             chars_extra: 0,
             chars_missed: 0,
+            weak_keys: vec![],
         };
         app.history.push(make("time 30", 71.4));
         app.history.push(make("time 30", 83.6));
