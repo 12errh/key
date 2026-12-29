@@ -181,6 +181,10 @@ src/
   ui/         # Ratatui rendering
 ```
 
+## For AI assistants
+
+LLM-friendly project context is available in [`llms.txt`](llms.txt) (and the identically named [`llm.txt`](llm.txt)).
+
 ## License
 
 [MIT](LICENSE)
